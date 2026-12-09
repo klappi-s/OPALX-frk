@@ -6,8 +6,11 @@
 namespace opalx {
     void checkCatalystSetup(std::string error);
 
+    void startCatalystDesktop(const std::string& directory, bool steering);
+
     struct CatalystScene {
         ippl::CatalystAdaptor::Pipeline pipeline;
+        std::string desktopSession;
         bool needsSelfField = false;
     };
 

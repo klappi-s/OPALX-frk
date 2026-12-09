@@ -13,6 +13,8 @@ OpalCatalyst::OpalCatalyst() : Action(SIZE, "CATALYST", "Configure the OPALX Cat
     itsAttr[PIPELINE] = Attributes::makeString("PIPELINE", "Installed style or pipeline folder.");
     itsAttr[STEER] = Attributes::makeTokenList("STEER", "List of quoted occurrence->attribute selectors.");
     itsAttr[LIVE] = Attributes::makeBool("LIVE", "Enable the Catalyst Live connection.");
+    itsAttr[PARAVIEW_AUTOSTART] = Attributes::makeBool(
+            "PARAVIEW_AUTOSTART", "Open a local ParaView Live desktop with the selected scene.");
     itsAttr[PNG] = Attributes::makeBool("PNG", "Write images of the selected scene.");
     itsAttr[EXTRACT_EVERY] = Attributes::makeReal("EXTRACT_EVERY", "PNG interval in global steps.");
     itsAttr[GEOMETRY] = Attributes::makeTokenList("GEOMETRY", "TRUE, FALSE or a quoted VTM path.");
@@ -77,6 +79,7 @@ void OpalCatalyst::execute() {
     if (!next.enabled.has_value()) next.enabled = false;
     if (itsAttr[PIPELINE]) next.pipeline = Attributes::getString(itsAttr[PIPELINE]);
     if (itsAttr[LIVE]) next.live = Attributes::getBool(itsAttr[LIVE]);
+    if (itsAttr[PARAVIEW_AUTOSTART]) next.paraviewAutostart = Attributes::getBool(itsAttr[PARAVIEW_AUTOSTART]);
     if (itsAttr[STEER]) {
         auto tokens = Attributes::getTokenList(itsAttr[STEER]);
         if (tokens.size() < 2 || !tokens.front().isDel('{') || !tokens.back().isDel('}'))

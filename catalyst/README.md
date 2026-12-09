@@ -25,7 +25,7 @@ Enable Live and name the controls in the input deck. In this example one control
 
 ```text
 OPTION, ENABLE_CATALYST_VIZ=TRUE;
-CATALYST, PIPELINE="particles", LIVE=TRUE,
+CATALYST, PIPELINE="particles", LIVE=TRUE, PARAVIEW_AUTOSTART=TRUE,
           STEER={"GUN->VOLT", "CELL::QF->K1", "SEXT->KN[3]", "SOL->KS"};
 ```
 
@@ -41,6 +41,22 @@ CATALYST, PIPELINE="particles", LIVE=TRUE,
 Indices before the arrow select physical occurrences. For example, `CELL[2]::M[1]->KN[3]` adjusts the normal sextupole term of the first M in the second CELL. The index after the arrow is the one-based position in the deck array. Its first entry is reserved for the zero dipole. A shared control assigns the same absolute value to every match. OPALX checks overlaps before startup and requests confirmation for the first common setting of a group with unequal starting values.
 
 In ParaView, edit the selected steering proxy in **Properties** and click **Apply**. An accepted edit takes effect on the next tracking step. Magnetic settings use the element's existing field normalization and keep the installed geometry and configured field errors. A checkpoint requested after an edit stops with a diagnostic because the checkpoint format cannot restore edited setpoints.
+
+## Start a configured ParaView Live desktop
+
+On a local workstation, enable `PARAVIEW_AUTOSTART` to open one GUI for the run. This example fits the initial view to the particle bunch. The lattice overlay is enabled, so nearby geometry is visible as the bunch travels. A single camera fit also hides the camera caption.
+
+```text
+OPTION, ENABLE_CATALYST_VIZ=TRUE;
+CATALYST, PIPELINE="particles", LIVE=TRUE, PARAVIEW_AUTOSTART=TRUE,
+          PNG=FALSE, GEOMETRY=TRUE, CAMERA_FIT="STYLE";
+```
+
+Run OPALX as usual. Rank zero opens ParaView and waits for its local listener before tracking starts. The desktop subscribes to the selected style’s particles, electric-field slice and transformed geometry as applicable. It takes its initial cameras from the simulation once data is available. Tracking pauses on the first Live frame. Rotate or zoom to inspect it, then choose **Catalyst → Continue** to resume. Set `PNG=TRUE` too if you want scheduled image files.
+
+Autostart defaults to `FALSE`. With `LIVE=TRUE` alone, use the usual manual listener on port 22222, including for a remote job. Autostart requires a graphical display on rank zero and the ParaView desktop executable. OPALX looks near `CATALYST_IMPLEMENTATION_PATHS` and then on `PATH`. Set `OPALX_PARAVIEW_EXECUTABLE` to select a specific executable. Each automatic session uses its own port and writes its startup log under `data/catalyst/live-*/paraview.log`.
+
+The three bundled styles use the shared `Scene` class to publish the Live outputs and fitted cameras. Custom pipelines using that class inherit the bundled desktop presentation. Standalone Catalyst scripts with their own display logic can use manual Live.
 
 ## Camera fitting and side-by-side PNGs
 
@@ -64,7 +80,7 @@ CATALYST, CAMERA_FIT={"SCENE","SCENE"}, CAMERA_ANGLE={37,12,90,0};
 
 `ZOOM` defaults to 1. A value of 2 shows half the original width and height at the focal plane. One number applies to every panel. To set a different magnification for each, use a corresponding list such as `ZOOM={2,1}`. The default `CAMERA_FIT="STYLE", ZOOM=1` produces one 800 × 600 image. Two fits produce one 1600 × 600 PNG per scheduled step.
 
-Custom pipelines using the bundled `Scene` get these controls. Other scripts can consume the optional `--camera-fit`, `--zoom` and `--camera-angle=AZ,EL` arguments. OPALX sends the angle argument once per explicit pair. ParaView Live exposes simulation sources to the desktop, which manages its own cameras.
+Custom pipelines using the bundled `Scene` get these controls. Other scripts can consume the optional `--camera-fit`, `--zoom` and `--camera-angle=AZ,EL` arguments. OPALX sends the angle argument once per explicit pair. ParaView Live exposes simulation sources to the desktop, which manages its own cameras. The automatic desktop initializes those cameras from the simulation’s layout.
 
 ## Layout
 

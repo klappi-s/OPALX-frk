@@ -41,6 +41,16 @@ TEST_F(CatalystDeckTest, RetainsOutputSettings) {
     EXPECT_EQ(config.extractEvery, 3);
 }
 
+// Autostart is opt-in. Repeated commands retain it until explicitly disabled.
+TEST_F(CatalystDeckTest, RetainsDesktopAutostart) {
+    EXPECT_FALSE(OpalCatalyst::settings().paraviewAutostart);
+    run("CATALYST, PARAVIEW_AUTOSTART=TRUE; CATALYST, PNG=FALSE;");
+    EXPECT_TRUE(OpalCatalyst::settings().paraviewAutostart);
+    EXPECT_TRUE(OpalCatalyst::settings().live);
+    run("CATALYST, PARAVIEW_AUTOSTART=FALSE;");
+    EXPECT_FALSE(OpalCatalyst::settings().paraviewAutostart);
+}
+
 // A quoted word resembling a boolean is a case-sensitive model path.
 TEST_F(CatalystDeckTest, DistinguishesPathsAndBooleans) {
     run("CATALYST, GEOMETRY=\"FALSE\", PIPELINE=\"Test Dir/My scene\";");

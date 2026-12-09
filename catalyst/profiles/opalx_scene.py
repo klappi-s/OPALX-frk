@@ -1,5 +1,6 @@
 """Common particle, field-slice, and lattice display for the bundled OPALX styles."""
 import argparse
+import json
 import math
 from pathlib import Path
 
@@ -74,13 +75,24 @@ def _fit_camera(view, fit, bounds, zoom):
             view.CameraViewAngle = math.degrees(2 * math.atan(math.tan(half_angle) / zoom))
 
 
-def create_views(layout, fits, zooms, angles, particles, field, overlay):
+CAMERA_PROPERTIES = ("CameraPosition", "CameraFocalPoint", "CameraViewUp", "CenterOfRotation",
+                     "CameraParallelProjection", "CameraParallelScale", "CameraViewAngle")
+
+
+def write_json(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
+
+def create_views(layout, fits, zooms, angles, particles, field, overlay, first_view=None):
+    """Apply the bundled style to simulation outputs or their desktop Live extracts."""
     views = []
     field_displays = []
     count = len(fits)
     label_angles = any(angle != angles[0] for angle in angles[1:])
     for index, cell in enumerate(_row_cells(layout, count)):
-        view = pv.CreateView("RenderView")
+        view = first_view if index == 0 and first_view is not None else pv.CreateView("RenderView")
         pv.AssignViewToLayout(view=view, layout=layout, hint=cell)
         view.Background = [0.06, 0.07, 0.09]
         view.UseColorPaletteForBackground = 0
@@ -131,6 +143,7 @@ class Scene:
         parser.add_argument("--extract-every", type=int, required=True)
         parser.add_argument("--extracts_output_dir", type=Path, required=True)
         parser.add_argument("--geometry", type=Path)
+        parser.add_argument("--desktop-session", type=Path)
         parser.add_argument("--camera-fit", nargs="+", choices=("STYLE", "SCENE"), default=["STYLE"])
         parser.add_argument("--camera-angle", action="append", type=_camera_angle, metavar="AZ,EL")
         parser.add_argument("--zoom", type=float, nargs="+", default=[1.0])
@@ -156,6 +169,13 @@ class Scene:
 
         self.options = catalyst.Options()
         self.options.EnableCatalystLive = int(args.live == "ON")
+        self.desktop_session = args.desktop_session
+        if self.desktop_session:
+            from vtkmodules.vtkParallelCore import vtkMultiProcessController
+            port = (self.desktop_session / "port").read_text().strip()
+            self.options.CatalystLiveURL = f"localhost:{port}"
+            if vtkMultiProcessController.GetGlobalController().GetLocalProcessId() != 0:
+                self.desktop_session = None
         self.options.ExtractsOutputDirectory = str(args.extracts_output_dir.parent)
         self.options.GlobalTrigger.Frequency = 1
         self.options.CatalystLiveTrigger.Frequency = 1
@@ -196,6 +216,12 @@ class Scene:
             self.field_display = self.field_displays[0]
         self.resolution = [800 * count, 600]
         self.layout.SetSize(*self.resolution)
+        if self.desktop_session:
+            sources = {"particles": self.particles, "field": self.slice if field else None, "overlay": self.overlay}
+            names = {proxy.GetGlobalID(): name for (name, _), proxy in pv.GetSources().items()}
+            write_json(self.desktop_session / "scene.json", {
+                "fits": self.fits, "zooms": self.zooms, "angles": angles,
+                "sources": {role: names[p.GetGlobalID()] for role, p in sources.items() if p is not None}})
 
         self.layout_png = None
         if args.png == "ON" and count > 1:
@@ -229,6 +255,10 @@ class Scene:
             if not self._pending:
                 self._pending.update(range(len(self.views)))
             self._fit_initial_views(target, bounds, info.time)
+        if self.desktop_session and self.framed:
+            cameras = [{key: view.GetProperty(key).GetData() for key in CAMERA_PROPERTIES} for view in self.views]
+            write_json(self.desktop_session / "cameras.json", cameras)
+            self.desktop_session = None
         if self.layout_png is not None and info.cycle % self.extract_every == 0:
             filename = f"{self.layout_png}_{info.cycle:06d}.png"
             pv.SaveScreenshot(filename, self.layout, ImageResolution=self.resolution, SeparatorWidth=0)

@@ -9,7 +9,7 @@ set_property(SOURCE "${PROJECT_SOURCE_DIR}/src/Algorithms/CatalystScene.cpp"
     "OPALX_CATALYST_RELATIVE_DIR=\"${scene_relative_dir}\"")
 file(GLOB_RECURSE profiles CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
      "profiles/*.py" "profiles/requires-self-field" "profiles/*/requires-self-field")
-foreach(resource IN LISTS profiles ITEMS prepare_geometry.py paraview/bunch_transform_filter.py)
+foreach(resource IN LISTS profiles ITEMS prepare_geometry.py start_desktop.py paraview/bunch_transform_filter.py)
     configure_file("${resource}" "${scene_build_dir}/${resource}" COPYONLY)
     get_filename_component(directory "${resource}" DIRECTORY)
     install(FILES "${resource}" DESTINATION "${scene_destination}/${directory}")

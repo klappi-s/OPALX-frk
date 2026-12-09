@@ -6,6 +6,7 @@
 #include "Utilities/Util.h"
 
 #include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <stdexcept>
 #include <string_view>
@@ -47,6 +48,30 @@ namespace {
             throw std::runtime_error(operation + " failed for " + arguments.back()
                                      + ". See the Python diagnostic above.");
     }
+
+    // All ranks resolve the run resources before rank zero starts a GUI.
+    std::string createDesktopSession(const fs::path& outputDirectory) {
+        std::string directory;
+        std::string error;
+        if (ippl::Comm->rank() == 0) {
+            try {
+                fs::create_directories(outputDirectory);
+                directory = (outputDirectory / "live-XXXXXX").string();
+                if (!::mkdtemp(directory.data())) {
+                    throw std::runtime_error("Cannot create a ParaView Live session in " + outputDirectory.string());
+                }
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+        }
+        opalx::checkCatalystSetup(error);
+        auto comm = ippl::Comm->getCommunicator();
+        int length = static_cast<int>(directory.size());
+        MPI_Bcast(&length, 1, MPI_INT, 0, comm);
+        directory.resize(length);
+        MPI_Bcast(directory.data(), length, MPI_CHAR, 0, comm);
+        return directory;
+    }
 }
 
 // Report the first failing rank's message to every participant before entering Catalyst.
@@ -61,6 +86,22 @@ void opalx::checkCatalystSetup(std::string message) {
     message.resize(length);
     MPI_Bcast(message.data(), length, MPI_CHAR, failed, comm);
     throw OpalException("CATALYST", message);
+}
+
+
+void opalx::startCatalystDesktop(const std::string& directory, bool steering) {
+    if (directory.empty()) return;
+    std::string error;
+    if (ippl::Comm->rank() == 0) {
+        try {
+            std::vector<std::string> arguments{"python3", (resourceDirectory() / "start_desktop.py").string(), directory};
+            if (steering) arguments.push_back((fs::path(directory).parent_path() / "catalyst_proxy.xml").string());
+            runPython(std::move(arguments), "ParaView desktop startup");
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+    }
+    checkCatalystSetup(error);
 }
 
 opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten, bool hasSelfField) {
@@ -122,6 +163,10 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
         std::error_code ec;
         opalx::checkCatalystSetup(fs::is_regular_file(geometry, ec) ? "" : "Cannot read geometry: " + geometry.string());
         scene.pipeline.arguments.insert(scene.pipeline.arguments.end(), {"--geometry", geometry.string()});
+    }
+    if (settings.paraviewAutostart) {
+        scene.desktopSession = createDesktopSession(scene.pipeline.outputDirectory);
+        scene.pipeline.arguments.insert(scene.pipeline.arguments.end(), {"--desktop-session", scene.desktopSession});
     }
     return scene;
 }

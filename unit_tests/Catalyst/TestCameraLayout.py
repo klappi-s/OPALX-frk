@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import patch
+import json
 import math
 import sys
 
@@ -17,6 +18,7 @@ from vtkmodules.vtkIOXML import vtkXMLMultiBlockDataWriter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "catalyst/profiles"))
 from opalx_scene import Scene
+from opalx_live import LiveDesktop
 
 
 def simulation_source():
@@ -103,6 +105,87 @@ class CameraLayoutTest(TestCase):
             reader.SetFileName(str(image))
             reader.Update()
             self.assertEqual(reader.GetOutput().GetDimensions(), (2400, 600, 1))
+
+    # A Live-only combined scene publishes its filtered source names and both fitted
+    # cameras once. Later interactive edits and update cycles leave the handoff intact.
+    def test_desktop_scene(self):
+        source = simulation_source()
+        with TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            (session / "port").write_text("29801")
+            args = ["--live", "ON", "--png", "OFF", "--extracts_output_dir", tmp, "--extract-every", "1",
+                    "--desktop-session", tmp, "--camera-fit", "STYLE", "SCENE"]
+            with patch.object(catalyst, "get_args", return_value=args), \
+                 patch.object(pv, "PVTrivialProducer", return_value=source):
+                scene = Scene("combined", particles=True, field=True)
+            self.addCleanup(scene.finalize)
+            self.assertEqual(scene.options.CatalystLiveURL, "localhost:29801")
+            description = json.loads((session / "scene.json").read_text())
+            self.assertEqual(description["fits"], ["STYLE", "SCENE"])
+            for role, expected in [("particles", scene.particles), ("field", scene.slice)]:
+                self.assertEqual(pv.FindSource(description["sources"][role]), expected)
+            camera_file = session / "cameras.json"
+            self.assertFalse(camera_file.exists())
+            scene.update(SimpleNamespace(time=0., cycle=1))
+            snapshots = json.loads(camera_file.read_text())
+            for view, snapshot in zip(scene.views, snapshots):
+                self.assertEqual(snapshot["CameraPosition"], list(view.CameraPosition))
+                self.assertEqual(snapshot["CameraFocalPoint"], list(view.CameraFocalPoint))
+            scene.views[0].CameraPosition = [1., 2., 3.]
+            scene.update(SimpleNamespace(time=1., cycle=2))
+            self.assertEqual(json.loads(camera_file.read_text()), snapshots)
+            self.assertFalse(any(session.rglob("*.png")))
+
+    # The autostart desktop arms its native listener before publishing readiness.
+    # After Continue, registering another proxy must leave tracking free to advance.
+    def test_desktop_arms_pause_once(self):
+        with TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            desktop = LiveDesktop(session)
+            manager = desktop.display.Session.GetSessionProxyManager()
+            link = manager.NewProxy("coprocessing", "LiveInsituLink")
+            paused = link.GetProperty("SimulationPaused")
+            self.assertEqual(paused.GetElement(0), 0)
+            self.assertFalse((session / "ready").exists())
+            manager.RegisterProxy("coprocessing", "Test listener", link)
+            try:
+                self.assertTrue((session / "ready").exists())
+                self.assertEqual(paused.GetElement(0), 1)
+                paused.SetElement(0, 0)
+                pv.Sphere(registrationName="After Continue")
+                self.assertEqual(paused.GetElement(0), 0)
+            finally:
+                manager.UnRegisterProxy("coprocessing", "Test listener", link)
+
+    # Exercise the desktop after Live has delivered its two extracts. The combined
+    # view colors the field by E_self and applies the camera only on its first frame.
+    def test_desktop_field_display(self):
+        producer = simulation_source()
+        with TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            (session / "port").write_text("29801")
+            args = ["--live", "ON", "--png", "OFF", "--extracts_output_dir", tmp,
+                    "--extract-every", "1", "--desktop-session", tmp]
+            with patch.object(catalyst, "get_args", return_value=args), \
+                 patch.object(pv, "PVTrivialProducer", return_value=producer):
+                scene = Scene("combined", particles=True, field=True)
+            scene.update(SimpleNamespace(time=0., cycle=1))
+            layout = pv.CreateLayout(name="Test desktop")
+            view = pv.CreateView("RenderView")
+            pv.AssignViewToLayout(view=view, layout=layout, hint=0)
+            pv.SetActiveView(view)
+            desktop = LiveDesktop(session)
+            desktop.scene = json.loads((session / "scene.json").read_text())
+            desktop.sources = {"field": scene.slice, "particles": scene.particles}
+            desktop.update(None, None)
+            self.assertEqual(desktop.views, [view])
+            self.assertEqual(desktop.field_displays[0].ColorArrayName.GetArrayName(), "E_self")
+            self.assertEqual(list(view.CameraPosition), list(scene.view.CameraPosition))
+            view.CameraPosition = [6., 7., 8.]
+            desktop.update(None, None)
+            self.assertEqual(list(view.CameraPosition), [6., 7., 8.])
+            self.assertFalse(any(session.rglob("*.png")))
+            desktop.display.Session.GetSessionProxyManager().RemoveObserver(desktop.observer)
 
     # With PNG off, Live must still execute the particle and transformed-geometry
     # filters in a combined field scene when the bunch frame and particle positions move.

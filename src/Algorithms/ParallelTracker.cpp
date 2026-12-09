@@ -299,6 +299,9 @@ void ParallelTracker::execute() {
 #ifdef IPPL_ENABLE_CATALYST
     const auto& vizSettings = OpalCatalyst::settings();
     const bool fromDeck = vizSettings.enabled.has_value();
+    if (vizSettings.enabled.value_or(false) && vizSettings.paraviewAutostart && !vizSettings.live) {
+        throw OpalException("CATALYST", "PARAVIEW_AUTOSTART=TRUE requires LIVE=TRUE.");
+    }
     const char* envVis = std::getenv("IPPL_CATALYST_VIS");
     const bool visualize = fromDeck ? (*vizSettings.enabled && (vizSettings.png || vizSettings.live))
                                     : (envVis && std::string_view(envVis) == "ON");
@@ -683,6 +686,7 @@ void ParallelTracker::execute() {
         bool elementFields = false;
         auto* pic = spaceChargeSolver_m ? dynamic_cast<opalx::spacecharge::CartesianPIC3DAlgorithm*>(
                 &spaceChargeSolver_m->algorithm()) : nullptr;
+        std::string desktopSession;
         auto steerReg = ippl::MakeVisRegistryRuntimePtr();
         if (fromDeck) {
             ippl::ProxyWriter::ScalarControls labels;
@@ -690,6 +694,7 @@ void ParallelTracker::execute() {
             auto scene = opalx::prepareCatalystScene(geometryDescriptionWritten_m, pic && !bareTracking_m);
             scene.pipeline.steer = bool(steering_m);
             scene.pipeline.steeringLabels = std::move(labels);
+            desktopSession = std::move(scene.desktopSession);
             selfFields = scene.needsSelfField;
             adaptor = std::make_unique<ippl::CatalystAdaptor>(std::move(scene.pipeline));
             callbackEvery = vizSettings.live ? 1 : vizSettings.extractEvery;
@@ -754,6 +759,7 @@ void ParallelTracker::execute() {
             && about.has_path("catalyst/implementation")) {
             usedParaViewSession = about["catalyst/implementation"].as_string() == "paraview";
         }
+        opalx::startCatalystDesktop(desktopSession, bool(steering_m));
     }
 #endif
 

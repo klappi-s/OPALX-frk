@@ -16,6 +16,7 @@ public:
         std::optional<bool> enabled;
         std::filesystem::path pipeline = "particles";
         bool live = true;
+        bool paraviewAutostart = false;
         bool png = false;
         std::vector<std::string> steer;
         int extractEvery = 1;
@@ -33,7 +34,7 @@ public:
     static const Settings& settings();
 
 private:
-    enum { PIPELINE, LIVE, PNG, EXTRACT_EVERY, GEOMETRY, CAMERA_FIT, CAMERA_ANGLE, ZOOM, STEER, SIZE };
+    enum { PIPELINE, LIVE, PARAVIEW_AUTOSTART, PNG, EXTRACT_EVERY, GEOMETRY, CAMERA_FIT, CAMERA_ANGLE, ZOOM, STEER, SIZE };
     OpalCatalyst(const std::string& name, OpalCatalyst* parent);
     static OpalCatalyst& exemplar();
     Settings settings_m;
