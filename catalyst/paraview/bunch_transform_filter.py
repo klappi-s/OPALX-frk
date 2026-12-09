@@ -6,8 +6,8 @@ particles between the bunch reference frame and the lab/world frame.
 The transform data is expected to live on a single-point polydata block that
 carries the point-data arrays:
 
-  BunchOrigin, BunchRotRow0/1/2       : lab -> bunch transform
-  BunchInvOrigin, BunchInvRotRow0/1/2 : bunch -> lab transform
+  BunchOrigin, BunchRotRow0/1/2       : OPALX bunch -> lab transform
+  BunchInvOrigin, BunchInvRotRow0/1/2 : OPALX lab -> bunch transform
 
 That block can be provided in one of two ways:
 
@@ -20,7 +20,7 @@ That block can be provided in one of two ways:
 Input 0 is always the dataset you want to transform (geometry or particles).
 
 Environment variables:
-  BUNCH_TRANSFORM_INVERSE : 0|1 transform direction (default 1, bunch -> lab)
+  BUNCH_TRANSFORM_INVERSE : 0|1 transform direction (default 1, inverse metadata)
   BUNCH_TRANSFORM_FILTER  : path to this script, set by state-script loaders
   BUNCH_TRANSFORM_DEBUG   : 0|1 append per-execution diagnostics to
                             /tmp/bunch_transform_filter_debug.txt (default 0)
@@ -32,8 +32,8 @@ import numpy as np
 # ---------------------------------------------------------------------------
 # User-tunable flag
 # ---------------------------------------------------------------------------
-# False: lab -> bunch (transform geometry, bunch stays centred)
-# True:  bunch -> lab (transform particles to world coords)
+# False: apply BunchOrigin and BunchRotRow (OPALX bunch to lab)
+# True:  apply BunchInvOrigin and BunchInvRotRow (OPALX lab to bunch)
 #
 # INVERSE is normally passed in by the caller: the loader in a Catalyst/ParaView
 # state script (see catalyst/catalyst-muon-test-1.py) exec's this file with the
@@ -175,15 +175,15 @@ def _read_transform(dataset):
 
     pda = tf.GetPointData()
     if INVERSE:
-        origin = vtk_to_numpy(pda.GetArray('BunchInvOrigin'))[0]
-        r0 = vtk_to_numpy(pda.GetArray('BunchInvRotRow0'))[0]
-        r1 = vtk_to_numpy(pda.GetArray('BunchInvRotRow1'))[0]
-        r2 = vtk_to_numpy(pda.GetArray('BunchInvRotRow2'))[0]
+        origin = np.asarray(pda.GetArray('BunchInvOrigin').GetTuple3(0))
+        r0 = np.asarray(pda.GetArray('BunchInvRotRow0').GetTuple3(0))
+        r1 = np.asarray(pda.GetArray('BunchInvRotRow1').GetTuple3(0))
+        r2 = np.asarray(pda.GetArray('BunchInvRotRow2').GetTuple3(0))
     else:
-        origin = vtk_to_numpy(pda.GetArray('BunchOrigin'))[0]
-        r0 = vtk_to_numpy(pda.GetArray('BunchRotRow0'))[0]
-        r1 = vtk_to_numpy(pda.GetArray('BunchRotRow1'))[0]
-        r2 = vtk_to_numpy(pda.GetArray('BunchRotRow2'))[0]
+        origin = np.asarray(pda.GetArray('BunchOrigin').GetTuple3(0))
+        r0 = np.asarray(pda.GetArray('BunchRotRow0').GetTuple3(0))
+        r1 = np.asarray(pda.GetArray('BunchRotRow1').GetTuple3(0))
+        r2 = np.asarray(pda.GetArray('BunchRotRow2').GetTuple3(0))
 
     return origin, np.vstack([r0, r1, r2])
 

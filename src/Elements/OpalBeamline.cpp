@@ -217,8 +217,8 @@ void OpalBeamline::placeElementsAlongReferencePath() {
 
 void OpalBeamline::compute3DLattice() { placeElementsAlongReferencePath(); }
 
-void OpalBeamline::save3DLattice() {
-    if (ippl::Comm->rank() != 0 || OpalData::getInstance()->isOptimizerRun()) return;
+bool OpalBeamline::save3DLattice() {
+    if (ippl::Comm->rank() != 0 || OpalData::getInstance()->isOptimizerRun()) return false;
 
     // Write elements in s-sorted order (the order prepareSections established). This is stable
     // for 6D-posed elements too, unlike the former application-order sort.
@@ -325,7 +325,7 @@ void OpalBeamline::save3DLattice() {
     }
     elements_m.sort(byFieldStart);
     mesh.write(OpalData::getInstance()->getInputBasename());
-    mesh.writeDescriptions(OpalData::getInstance()->getInputBasename());
+    return mesh.writeDescriptions(OpalData::getInstance()->getInputBasename());
 }
 
 namespace {

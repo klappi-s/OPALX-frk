@@ -37,6 +37,8 @@
 // ------- DON'T DELETE: end   --------
 
 namespace Util {
+    std::string executablePath();
+
     std::string getGitRevision();
 
     double erfinv(double x);

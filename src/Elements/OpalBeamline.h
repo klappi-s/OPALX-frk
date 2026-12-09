@@ -117,7 +117,7 @@ public:
 
     void prepareSections();
     void compute3DLattice();
-    void save3DLattice();
+    bool save3DLattice();
     void save3DInput();
     void print(Inform&) const;
     void apply(

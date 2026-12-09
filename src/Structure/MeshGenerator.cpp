@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -360,14 +361,12 @@ void MeshGenerator::describe(const ElementBase& element) {
     descriptions_m.push_back(desc);
 }
 
-void MeshGenerator::writeDescriptions(const std::string& fname) const {
+bool MeshGenerator::writeDescriptions(const std::string& fname) const {
     std::string filename = Util::combineFilePath(
             {OpalData::getInstance()->getAuxiliaryOutputDirectory(),
-             fname + "_ElementPositions.json"});
+             std::filesystem::path(fname).filename().string() + "_ElementPositions.json"});
     std::ofstream out(filename);
-    if (!out) {
-        return;
-    }
+    if (!out) return false;
     out << std::setprecision(std::numeric_limits<double>::max_digits10);
 
     out << "{\n";
@@ -416,6 +415,8 @@ void MeshGenerator::writeDescriptions(const std::string& fname) const {
 
     out << "  ]\n";
     out << "}\n";
+    out.close();
+    return !out.fail();
 }
 
 #include <zlib.h>

@@ -68,5 +68,8 @@ set (HDRS
 target_include_directories(opalx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_sources(opalx PRIVATE ${_SRCS})
+if(OPALX_ENABLE_CATALYST)
+    target_sources(opalx PRIVATE CatalystScene.cpp)
+endif()
 
 install (FILES ${HDRS} DESTINATION "${CMAKE_INSTALL_PREFIX}/include/Algorithms")

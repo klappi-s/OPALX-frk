@@ -110,7 +110,7 @@ public:
      * representative drift radius (reference_transverse) that consumers should
      * use to clamp elements without a physical transverse extent.
      */
-    void writeDescriptions(const std::string& fname) const;
+    bool writeDescriptions(const std::string& fname) const;
 
 private:
     friend class MeshGeneratorTest;

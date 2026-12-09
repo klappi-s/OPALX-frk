@@ -33,6 +33,7 @@
 #include "BasicActions/Echo.h"
 #include "BasicActions/Help.h"
 #include "BasicActions/Option.h"
+#include "BasicActions/OpalCatalyst.h"
 #include "BasicActions/PSystem.h"
 #include "BasicActions/Quit.h"
 #include "BasicActions/Select.h"
@@ -112,6 +113,7 @@ namespace {
         opal->create(new DumpEMFields());
         opal->create(new Echo());
         opal->create(new Help());
+        opal->create(new OpalCatalyst());
         opal->create(new Option());
         opal->create(new Select());
         opal->create(new Stop());

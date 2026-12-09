@@ -1,0 +1,120 @@
+// Check deck-controlled Catalyst settings through OPALX's real command parser.
+#include <gtest/gtest.h>
+#include <sstream>
+
+#include "AbstractObjects/OpalData.h"
+#include "BasicActions/OpalCatalyst.h"
+#include "Ippl.h"
+#include "OpalParser/OpalParser.h"
+#include "OpalParser/StringStream.h"
+#include "Utilities/OpalException.h"
+
+extern Inform* gmsg;
+
+namespace {
+    class CatalystDeckTest : public ::testing::Test {
+    protected:
+        void SetUp() override {
+            gmsg = new Inform("", output_m, INFORM_ALL_NODES);
+            OpalData::getInstance()->create(new OpalCatalyst());
+        }
+        void TearDown() override {
+            OpalData::deleteInstance();
+            delete gmsg;
+            gmsg = nullptr;
+        }
+        void run(const std::string& input) { parser_m.run(new StringStream(input)); }
+        std::ostringstream output_m;
+        OpalParser parser_m;
+    };
+}
+
+// Omitted settings keep their defaults. Repeated commands only update specified values.
+TEST_F(CatalystDeckTest, RetainsOutputSettings) {
+    EXPECT_FALSE(OpalCatalyst::settings().enabled.has_value());
+    run("CATALYST, LIVE=FALSE, PNG=TRUE, GEOMETRY=TRUE; CATALYST, EXTRACT_EVERY=3;");
+    const auto& config = OpalCatalyst::settings();
+    EXPECT_EQ(config.enabled, false);
+    EXPECT_FALSE(config.live);
+    EXPECT_TRUE(config.png);
+    EXPECT_TRUE(std::get<bool>(config.geometry));
+    EXPECT_EQ(config.extractEvery, 3);
+}
+
+// A quoted word resembling a boolean is a case-sensitive model path.
+TEST_F(CatalystDeckTest, DistinguishesPathsAndBooleans) {
+    run("CATALYST, GEOMETRY=\"FALSE\", PIPELINE=\"Test Dir/My scene\";");
+    EXPECT_EQ(std::get<std::filesystem::path>(OpalCatalyst::settings().geometry), "FALSE");
+    EXPECT_EQ(OpalCatalyst::settings().pipeline, "Test Dir/My scene");
+    run("CATALYST, GEOMETRY=FALSE;");
+    EXPECT_FALSE(std::get<bool>(OpalCatalyst::settings().geometry));
+}
+
+// Invalid frequencies and unquoted model names fail before any rendering can occur.
+TEST_F(CatalystDeckTest, ValidatesExtractionSettings) {
+    for (const auto& interval : {"0", "-1", "1.5"}) {
+        EXPECT_THROW(run(std::string("CATALYST, EXTRACT_EVERY=") + interval + ";"), OpalException);
+    }
+    EXPECT_THROW(run("CATALYST, GEOMETRY=MODEL;"), OpalException);
+}
+
+// Scalar settings and ordered arrays use normal OPALX syntax. A common zoom also applies to a list.
+TEST_F(CatalystDeckTest, ForwardsOrderedCameraSettings) {
+    std::vector<std::string> args;
+    OpalCatalyst::settings().appendCameraArguments(args);
+    EXPECT_TRUE(args.empty());
+    run(R"(CATALYST, CAMERA_FIT={"scene","STYLE"}, ZOOM=2;)");
+    OpalCatalyst::settings().appendCameraArguments(args);
+    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "STYLE", "--zoom", "2"}));
+    run(R"(CATALYST, ZOOM={0.25,1.5};)");
+    args.clear();
+    OpalCatalyst::settings().appendCameraArguments(args);
+    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "STYLE", "--zoom", "0.25", "1.5"}));
+    run(R"(CATALYST, CAMERA_FIT="STYLE", ZOOM=1;)");
+    args.clear();
+    OpalCatalyst::settings().appendCameraArguments(args);
+    EXPECT_TRUE(args.empty());
+}
+
+// Signed angles retain their order across commands. A shared pair is forwarded only once.
+TEST_F(CatalystDeckTest, ForwardsCameraAngles) {
+    run(R"(CATALYST, CAMERA_ANGLE={37,12,180,-90}; CATALYST, CAMERA_FIT={"SCENE","STYLE"};)");
+    std::vector<std::string> args;
+    OpalCatalyst::settings().appendCameraArguments(args);
+    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "STYLE",
+                                              "--camera-angle=37,12", "--camera-angle=180,-90"}));
+    run("CATALYST, CAMERA_ANGLE={-20,90};");
+    args.clear();
+    OpalCatalyst::settings().appendCameraArguments(args);
+    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "STYLE", "--camera-angle=-20,90"}));
+}
+
+// The deck rejects incomplete pairs and out-of-range elevations. The final fit count must match.
+TEST_F(CatalystDeckTest, RejectsInvalidAngles) {
+    for (const auto& value : {"0", "{0,0,10}", "{0,91}", "{0,-91}"}) {
+        EXPECT_THROW(run(std::string("CATALYST, CAMERA_ANGLE=") + value + ";"), OpalException);
+    }
+    run("CATALYST, CAMERA_ANGLE={0,90,0,-90};");
+    std::vector<std::string> args;
+    EXPECT_THROW(OpalCatalyst::settings().appendCameraArguments(args), OpalException);
+}
+
+// Invalid modes and nonpositive zooms are rejected. List lengths are checked after all deck settings resolve.
+TEST_F(CatalystDeckTest, RejectsInvalidCameras) {
+    EXPECT_THROW(run(R"(CATALYST, CAMERA_FIT="OTHER";)"), OpalException);
+    EXPECT_THROW(run("CATALYST, ZOOM=0;"), OpalException);
+    EXPECT_THROW(run("CATALYST, ZOOM={1,-1};"), OpalException);
+    run("CATALYST, ZOOM={1,2};");
+    std::vector<std::string> args;
+    EXPECT_THROW(OpalCatalyst::settings().appendCameraArguments(args), OpalException);
+    run(R"(CATALYST, CAMERA_FIT={"STYLE","SCENE"};)");
+    EXPECT_NO_THROW(OpalCatalyst::settings().appendCameraArguments(args));
+}
+
+int main(int argc, char** argv) {
+    ::testing::InitGoogleTest(&argc, argv);
+    ippl::initialize(argc, argv);
+    const int result = RUN_ALL_TESTS();
+    ippl::finalize();
+    return result;
+}

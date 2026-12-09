@@ -17,6 +17,10 @@
 //
 #include "Utilities/Util.h"
 #include "OPALXrevision.h"
+#include "AbstractObjects/OpalData.h"
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include "Physics/Physics.h"
 
 #include <filesystem>
@@ -29,6 +33,25 @@
 #include <queue>
 
 namespace Util {
+    // Prefer the loaded executable to argv[0], which may be a PATH name or symlink.
+    std::string executablePath() {
+        std::error_code error;
+#ifdef __APPLE__
+        std::uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::vector<char> buffer(size);
+        if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
+            const auto path = std::filesystem::canonical(buffer.data(), error);
+            return error ? std::string(buffer.data()) : path.string();
+        }
+#elif defined(__linux__)
+        const auto path = std::filesystem::read_symlink("/proc/self/exe", error);
+        if (!error) return path.string();
+#endif
+        const auto arguments = OpalData::getInstance()->getArguments();
+        return arguments.empty() ? "unknown" : arguments.front() + " (invocation)";
+    }
+
     std::string getGitRevision() { return std::string(GIT_VERSION); }
 
 #define erfinv_a3 -0.140543331

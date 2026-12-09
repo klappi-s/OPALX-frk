@@ -3,6 +3,7 @@ set (_SRCS
     DumpEMFields.cpp
     Echo.cpp
     Help.cpp
+    OpalCatalyst.cpp
     Option.cpp
     Select.cpp
     Stop.cpp
@@ -18,6 +19,7 @@ set (HDRS
     DumpEMFields.h
     Echo.h
     Help.h
+    OpalCatalyst.h
     Option.h
     PSystem.h
     Quit.h

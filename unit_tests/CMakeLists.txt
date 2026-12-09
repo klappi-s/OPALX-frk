@@ -38,3 +38,13 @@ add_subdirectory(Lines)
 add_subdirectory(Processes)
 add_subdirectory(Steppers)
 add_subdirectory(Track)
+
+if(OPALX_ENABLE_CATALYST)
+  find_program(OPALX_PVPYTHON_EXECUTABLE NAMES pvpython)
+  if(OPALX_PVPYTHON_EXECUTABLE)
+    add_test(NAME TestCatalystCameraLayout COMMAND "${OPALX_PVPYTHON_EXECUTABLE}"
+             --force-offscreen-rendering "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/TestCameraLayout.py")
+    set_tests_properties(TestCatalystCameraLayout PROPERTIES LABELS "unit;catalyst"
+                         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" TIMEOUT 120)
+  endif()
+endif()

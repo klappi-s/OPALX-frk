@@ -91,6 +91,7 @@ namespace opalx { class ElementVizRegistry; }
  *       ParallelTracker::execute().
  */
 class ParallelTracker : public Tracker {
+    bool geometryDescriptionWritten_m = false;
 public:
     /// Position within drift-kick-drift at which the particle self-field is evaluated.
     enum class SpaceChargeFieldUpdate {

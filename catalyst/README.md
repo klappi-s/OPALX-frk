@@ -4,6 +4,45 @@ ParaView/Catalyst state scripts and helper modules for OPALX in-situ
 visualization. The state scripts in this directory are loaded by the
 simulation through IPPL's Catalyst adaptor (`catalyst_execute` entry point).
 
+## Deck-controlled visualization
+
+Build with `OPALX_ENABLE_CATALYST=ON` and the IPPL checkout that provides `CatalystAdaptor::Pipeline` (set `FETCHCONTENT_SOURCE_DIR_IPPL` to that checkout). Select the ParaView Catalyst implementation in the runtime environment. For a six-step run, this input saves the selected particle scene at global steps 2, 4 and 6.
+
+```text
+OPTION, ENABLE_CATALYST_VIZ=TRUE;
+CATALYST, PIPELINE="particles", PNG=TRUE, LIVE=FALSE, EXTRACT_EVERY=2, GEOMETRY=FALSE;
+```
+
+The bundled folders are `particles`, `field-slice` and `particles-and-field-slice`. They display bunch 0. Custom scripts can access the other registered bunch channels. The field styles require the Cartesian PIC3D self-field. Relative folder and custom geometry paths resolve from the main input file. A custom style folder supplies `pipeline.py` and can request the self-field mesh by including a file named `requires-self-field`. The script receives IPPL’s usual channel arguments plus `--extract-every` and an optional `--geometry` path. See the [bundled scenes](profiles/opalx_scene.py).
+
+With only the enable switch, the defaults are the particle style, Live enabled, PNG disabled, frequency 1 and geometry disabled. The two output flags are independent. Images appear in `data/catalyst/png_extracts/`. Live can update between PNG frames.
+
+Use `GEOMETRY=TRUE` to convert the current run’s lattice once. This requires a `python3` on PATH with PyVista and NumPy. A quoted VTM path uses an existing laboratory-frame model in metres and its referenced blocks. `GEOMETRY=FALSE` omits the overlay. The original environment-driven pipelines remain available for decks without visualization directives.
+
+## Camera fitting and side-by-side PNGs
+
+The bundled styles accept one fit or an ordered list. This example puts a close view of the bunch on the left and the visible lattice and bunch on the right.
+
+```text
+OPTION, ENABLE_CATALYST_VIZ=TRUE;
+CATALYST, PIPELINE="particles", GEOMETRY=TRUE, LIVE=FALSE, PNG=TRUE,
+          EXTRACT_EVERY=10, CAMERA_FIT={"STYLE","SCENE"}, ZOOM=1;
+```
+
+`STYLE` fits the bunch for the particle style and the mesh for the field styles. `SCENE` fits the visible particles, field slice and transformed geometry together. Both use the selected camera angle. Each camera fits once on its first step with usable bounds. It stays fixed as the simulation advances.
+
+`CAMERA_ANGLE={azimuth,elevation}` places the camera around the focal point in the bunch frame. Angles are in degrees. At `{0,0}` the camera looks downstream from −Z with +Y up. Increasing azimuth moves the camera toward −X. Positive elevation raises it toward +Y. Azimuth wraps around 360° and elevation ranges from −90° to 90°. The bundled default, **`{37,12}`**, shows the beamline receding to the upper right. Use `{90,0}` for a horizontal side view or `{180,-90}` to reproduce the former view from −Y with +Z up. The electric-field slice lies in the bunch X–Z plane. The former view looks straight at it, and a camera at zero elevation sees it edge-on.
+
+One pair applies to every panel. To compare directions at the same scale, repeat the fit and supply one pair per panel, left to right. For example, this shows the oblique and side views together:
+
+```text
+CATALYST, CAMERA_FIT={"SCENE","SCENE"}, CAMERA_ANGLE={37,12,90,0};
+```
+
+`ZOOM` defaults to 1. A value of 2 shows half the original width and height at the focal plane. One number applies to every panel. To set a different magnification for each, use a corresponding list such as `ZOOM={2,1}`. The default `CAMERA_FIT="STYLE", ZOOM=1` produces one 800 × 600 image. Two fits produce one 1600 × 600 PNG per scheduled step.
+
+Custom pipelines using the bundled `Scene` get these controls. Other scripts can consume the optional `--camera-fit`, `--zoom` and `--camera-angle=AZ,EL` arguments. OPALX sends the angle argument once per explicit pair. ParaView Live exposes simulation sources to the desktop, which manages its own cameras.
+
 ## Layout
 
 - `catalyst-muon-test-1.py` — single-bunch MUON test pipeline (particles +
@@ -12,14 +51,13 @@ simulation through IPPL's Catalyst adaptor (`catalyst_execute` entry point).
 - `catalyst-muon-combined.py` — combined particles + fields state script
 - `paraview/bunch_transform_filter.py` — programmable filter transforming
   geometry/particles between the bunch reference frame and the lab frame
-- `paraview/*.pvsm` — ParaView state files for offline reproduction
-- `docs/`, `*.md` — design notes and review documents
+- `paraview/snapshot_extractor.py` — VTPC snapshot extractor for the legacy state scripts
 
 ## Environment variables
 
 | Variable | Default | Effect |
 |---|---|---|
-| `BUNCH_TRANSFORM_INVERSE` | `1` | `0` transforms lab -> bunch, `1` bunch -> lab |
+| `BUNCH_TRANSFORM_INVERSE` | `1` | `0` uses the published bunch-to-lab transform, `1` its inverse |
 | `BUNCH_TRANSFORM_FILTER` | repo path | Path to `bunch_transform_filter.py`, used by state-script loaders |
 | `CATALYST_SNAPSHOT_SCRIPT` | repo path | Path to `snapshot_extractor.py`, used by state-script loaders |
 | `BUNCH_TRANSFORM_DEBUG` | unset | `1` appends per-execution diagnostics to `/tmp/bunch_transform_filter_debug.txt` |

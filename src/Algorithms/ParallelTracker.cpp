@@ -74,6 +74,8 @@
 #include "SpaceCharge/CartesianPIC3D/CartesianPIC3DAlgorithm.h"
 #include "SpaceCharge/CartesianPIC3D/CartesianPIC3DFieldStorage.h"
 #include "Algorithms/ElementVizRegistry.h"
+#include "Algorithms/CatalystScene.h"
+#include "BasicActions/OpalCatalyst.h"
 #endif
 
 extern Inform* gmsg;
@@ -226,12 +228,6 @@ void ParallelTracker::visitBeamline(const Beamline& bl) {
 void ParallelTracker::execute() {
     Inform m("ParallelTracker::execute");
 
-#ifdef IPPL_ENABLE_CATALYST
-    // Catalyst in-situ visualization adaptor. Declared here so it lives until
-    // Finalize() is called at the end of the tracking loop.
-    ippl::CatalystAdaptor cat_vis;
-#endif
-
     terminalStepDt_m      = 0;
     auto preparationState = OpalData::getInstance()->enterPreparationState();
     StepSizeConfig::ResumePosition restartPosition{0, 0};
@@ -277,6 +273,19 @@ void ParallelTracker::execute() {
     // Ensure the time step is positive for the setup phase
     itsBunch_m->setdT(std::abs(itsBunch_m->getdT()));
 
+#ifdef IPPL_ENABLE_CATALYST
+    const auto& vizSettings = OpalCatalyst::settings();
+    const bool fromDeck = vizSettings.enabled.has_value();
+    const char* envVis = std::getenv("IPPL_CATALYST_VIS");
+    const bool visualize = fromDeck ? (*vizSettings.enabled && (vizSettings.png || vizSettings.live))
+                                    : (envVis && std::string_view(envVis) == "ON");
+    // ParaView retains its initialization state after catalyst_finalize, across tracker instances.
+    static bool usedParaViewSession = false;
+    if (visualize && usedParaViewSession) {
+        throw OpalException("CATALYST", "ParaView supports one Catalyst session per OPALX process. "
+                                       "Enable visualization on one TRACK block or launch separate runs.");
+    }
+#endif
     // Populate the OpalBeamline and calculate coordinate transformations
     prepareSections();
     if (restarting_m) {
@@ -629,20 +638,10 @@ void ParallelTracker::execute() {
     preparationState.finish();
 
 #ifdef IPPL_ENABLE_CATALYST
-    // Field-channel export is opt-in because IPPL's default PNG extractors also
-    // consume registered field channels, which conflicts with user state scripts
-    // that want to bind the same channels. Set OPALX_CATALYST_FIELDS=ON to export.
-    static const bool exportCatalystFields = []() {
-        const char* env = std::getenv("OPALX_CATALYST_FIELDS");
-        if (!env) {
-            return false;
-        }
-        const std::string val(env);
-        return val == "ON" || val == "1" || val == "TRUE" || val == "YES";
-    }();
-
-    // Particle channel handles — needed to update transforms each step.
-    std::vector<ippl::ParticleChannelHandle> catalystParticleHandles;
+    std::unique_ptr<ippl::CatalystAdaptor> adaptor;
+    std::vector<std::pair<size_t, ippl::ParticleChannelHandle>> catalystParticleHandles;
+    int callbackEvery = 1;
+    elementVizRegistry_m.reset();
 
     auto rowsFromMatrix = [](const matrix3x3_t& m) {
         return std::array<Vector_t<double, 3>, 3>{
@@ -651,9 +650,25 @@ void ParallelTracker::execute() {
             Vector_t<double, 3>(m(2, 0), m(2, 1), m(2, 2))};
     };
 
-    {
-        auto particleContainer = itsBunch_m->getParticleContainer();
-
+    if (visualize) {
+        bool selfFields = false;
+        bool elementFields = false;
+        auto* pic = spaceChargeSolver_m ? dynamic_cast<opalx::spacecharge::CartesianPIC3DAlgorithm*>(
+                &spaceChargeSolver_m->algorithm()) : nullptr;
+        if (fromDeck) {
+            auto scene = opalx::prepareCatalystScene(geometryDescriptionWritten_m, pic && !bareTracking_m);
+            selfFields = scene.needsSelfField;
+            adaptor = std::make_unique<ippl::CatalystAdaptor>(std::move(scene.pipeline));
+            callbackEvery = vizSettings.live ? 1 : vizSettings.extractEvery;
+        } else {
+            const char* envFields = std::getenv("OPALX_CATALYST_FIELDS");
+            const std::string fields = envFields ? envFields : "";
+            elementFields = fields == "ON" || fields == "1" || fields == "TRUE" || fields == "YES";
+            selfFields = elementFields;
+            const char* frequency = std::getenv("OPALX_CATALYST_LIVE_FREQ");
+            callbackEvery = frequency ? std::max(1, std::atoi(frequency)) : 1;
+            adaptor = std::make_unique<ippl::CatalystAdaptor>();
+        }
         // Register particle channels — one per container (supports multi-bunch).
         // Each gets its own transform for bunch-frame visualization.
         // Channel names are generic: particle_bunch_0, particle_bunch_1, ...
@@ -671,45 +686,42 @@ void ParallelTracker::execute() {
             td.invRows   = rowsFromMatrix(invToLab.getRotationMatrix());
 
             auto name = "particle_bunch_" + std::to_string(i);
-            auto handle = cat_vis.addParticleChannel(name, *containers[i]).setTransform(td);
-            catalystParticleHandles.push_back(handle);
+            auto handle = adaptor->addParticleChannel(name, *containers[i]).setTransform(td);
+            catalystParticleHandles.emplace_back(i, handle);
         }
 
         // Register a single mesh block inside the first particle multimesh
         // so each bunch is self-contained (particles + boundingbox + transform + mesh).
         // Self-fields (if solver active) and external element fields are added
         // as arrays on this one mesh block.
-        if (exportCatalystFields) {
+        if (selfFields) {
             auto& domain = itsBunch_m->cartesianDomain();
-            auto meshCh = cat_vis.addMeshBlock<3>(
+            auto meshCh = adaptor->addMeshBlock<3>(
                 "particle_bunch_0", "mesh",
                 domain.mesh(), domain.layout(),
                 /*nghost=*/1, /*useGhostMasks=*/false);
 
-            // Self-fields from the space-charge solver (if active)
-            if (spaceChargeSolver_m != nullptr) {
-                auto* algo = dynamic_cast<opalx::spacecharge::CartesianPIC3DAlgorithm*>(
-                    &spaceChargeSolver_m->algorithm());
-                if (algo) {
-                    auto& fs = algo->fieldStorage();
-                    meshCh.addArray("E_self", fs.electricField());
-                    meshCh.addArray("rho", fs.chargeDensity());
-                    // B_self, phi available via accumulatedMagneticField(), potential()
-                    // but require solver-type checks. Add as needed.
-                }
+            if (pic) {
+                auto& fields = pic->fieldStorage();
+                meshCh.addArray("E_self", fields.electricField());
+                meshCh.addArray("rho", fields.chargeDensity());
             }
-
-            // External element fields sampled onto the bunch mesh
-            elementVizRegistry_m = std::make_unique<opalx::ElementVizRegistry>();
-            elementVizRegistry_m->createFields(itsOpalBeamline_m, *itsBunch_m);
-            elementVizRegistry_m->forEachField(
-                [&meshCh](const std::string& name, auto& field) {
+            if (elementFields) {
+                elementVizRegistry_m = std::make_unique<opalx::ElementVizRegistry>();
+                elementVizRegistry_m->createFields(itsOpalBeamline_m, *itsBunch_m);
+                elementVizRegistry_m->forEachField([&meshCh](const std::string& name, auto& field) {
                     meshCh.addArray(name, field);
                 });
+            }
         }
 
         auto steerReg = ippl::MakeVisRegistryRuntimePtr();
-        cat_vis.Initialize(steerReg);
+        adaptor->Initialize(steerReg);
+        conduit_cpp::Node about;
+        if (catalyst_about(conduit_cpp::c_node(&about)) == catalyst_status_ok
+            && about.has_path("catalyst/implementation")) {
+            usedParaViewSession = about["catalyst/implementation"].as_string() == "paraview";
+        }
     }
 #endif
 
@@ -974,19 +986,14 @@ void ParallelTracker::execute() {
 
 #ifdef IPPL_ENABLE_CATALYST
             {
-                static const int liveFreq = []() {
-                    const char* env = std::getenv("OPALX_CATALYST_LIVE_FREQ");
-                    int f = env ? std::atoi(env) : 1;
-                    return f > 0 ? f : 1;
-                }();
                 const auto step = itsBunch_m->getGlobalTrackStep();
-                if (step % liveFreq == 0) {
+                if (adaptor && step % callbackEvery == 0) {
                     // Update the bunch-frame transform on each particle channel
                     // so ParaView can transform geometry into the bunch frame.
 
                     const auto& containers = itsBunch_m->getParticleContainers();
-                    for (size_t i = 0; i < catalystParticleHandles.size() && i < containers.size(); ++i) {
-                        if (!catalystParticleHandles[i] || !containers[i])
+                    for (auto& [i, handle] : catalystParticleHandles) {
+                        if (!handle || i >= containers.size() || !containers[i])
                             continue;
                         const auto& toLab = containers[i]->getToLabTrafo();
                         const auto invToLab = toLab.inverted();
@@ -995,7 +1002,7 @@ void ParallelTracker::execute() {
                         td.rows      = rowsFromMatrix(toLab.getRotationMatrix());
                         td.invOrigin = invToLab.getOrigin();
                         td.invRows   = rowsFromMatrix(invToLab.getRotationMatrix());
-                        catalystParticleHandles[i].setTransform(td);
+                        handle.setTransform(td);
                     }
 
                     // Sample external element fields onto the bunch mesh
@@ -1009,7 +1016,10 @@ void ParallelTracker::execute() {
                             itsOpalBeamline_m, *itsBunch_m, rmin, rmax);
                     }
 
-                    cat_vis.Execute(step, step);
+                    if (step > std::numeric_limits<int>::max()) {
+                        throw OpalException("CATALYST", "Global step exceeds the IPPL Catalyst cycle range.");
+                    }
+                    adaptor->Execute(static_cast<int>(step), fromDeck ? itsBunch_m->getT() : double(step));
                 }
             }
 #endif
@@ -1114,7 +1124,7 @@ void ParallelTracker::execute() {
           << ", rejected=" << boundaryRejected_m << endl;
 
 #ifdef IPPL_ENABLE_CATALYST
-    cat_vis.Finalize();
+    if (adaptor) adaptor->Finalize();
 #endif
 
     itsOpalBeamline_m.switchElementsOff();
@@ -2103,7 +2113,7 @@ void ParallelTracker::prepareSections() {
     itsOpalBeamline_m.compute3DLattice();
 
     // Write 3D Lattice
-    itsOpalBeamline_m.save3DLattice();
+    geometryDescriptionWritten_m = itsOpalBeamline_m.save3DLattice();
     itsOpalBeamline_m.save3DInput();
 }
 
