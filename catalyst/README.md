@@ -19,6 +19,29 @@ With only the enable switch, the defaults are the particle style, Live enabled, 
 
 Use `GEOMETRY=TRUE` to convert the current run’s lattice once. This requires a `python3` on PATH with PyVista and NumPy. A quoted VTM path uses an existing laboratory-frame model in metres and its referenced blocks. `GEOMETRY=FALSE` omits the overlay. The original environment-driven pipelines remain available for decks without visualization directives.
 
+## Steer beamline elements
+
+Enable Live and name the controls in the input deck. In this example one control adjusts every QF in each CELL. The sextupole and solenoid have independent controls.
+
+```text
+OPTION, ENABLE_CATALYST_VIZ=TRUE;
+CATALYST, PIPELINE="particles", LIVE=TRUE,
+          STEER={"GUN->VOLT", "CELL::QF->K1", "SEXT->KN[3]", "SOL->KS"};
+```
+
+| Input element | Writable attributes in deck units |
+|---|---|
+| Static STANDING or IDEAL RFCAVITY | `VOLT` (MV/m), `LAG` (rad) |
+| SBEND or analytic RBEND | `K0`, `K0S` (m⁻¹), `K1`, `K1S` (m⁻²) |
+| QUADRUPOLE | `K1`, `K1S` (m⁻²) |
+| MULTIPOLE | `KN[2]` through `KN[5]` (normal), `KS[2]` through `KS[5]` (skew), in m⁻² through m⁻⁵ |
+| SOLENOID | `KS` (the deck's solenoid strength) |
+| FIELDMAP | `BSCALE` and, on maps carrying an electric field, `ESCALE` |
+
+Indices before the arrow select physical occurrences. For example, `CELL[2]::M[1]->KN[3]` adjusts the normal sextupole term of the first M in the second CELL. The index after the arrow is the one-based position in the deck array. Its first entry is reserved for the zero dipole. A shared control assigns the same absolute value to every match. OPALX checks overlaps before startup and requests confirmation for the first common setting of a group with unequal starting values.
+
+In ParaView, edit the selected steering proxy in **Properties** and click **Apply**. An accepted edit takes effect on the next tracking step. Magnetic settings use the element's existing field normalization and keep the installed geometry and configured field errors. A checkpoint requested after an edit stops with a diagnostic because the checkpoint format cannot restore edited setpoints.
+
 ## Camera fitting and side-by-side PNGs
 
 The bundled styles accept one fit or an ordered list. This example puts a close view of the bunch on the left and the visible lattice and bunch on the right.

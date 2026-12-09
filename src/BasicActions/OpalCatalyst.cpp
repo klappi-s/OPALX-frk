@@ -3,6 +3,7 @@
 #include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/Util.h"
 
 #include <cmath>
 #include <format>
@@ -10,6 +11,7 @@
 
 OpalCatalyst::OpalCatalyst() : Action(SIZE, "CATALYST", "Configure the OPALX Catalyst scene.") {
     itsAttr[PIPELINE] = Attributes::makeString("PIPELINE", "Installed style or pipeline folder.");
+    itsAttr[STEER] = Attributes::makeTokenList("STEER", "List of quoted occurrence->attribute selectors.");
     itsAttr[LIVE] = Attributes::makeBool("LIVE", "Enable the Catalyst Live connection.");
     itsAttr[PNG] = Attributes::makeBool("PNG", "Write images of the selected scene.");
     itsAttr[EXTRACT_EVERY] = Attributes::makeReal("EXTRACT_EVERY", "PNG interval in global steps.");
@@ -75,6 +77,24 @@ void OpalCatalyst::execute() {
     if (!next.enabled.has_value()) next.enabled = false;
     if (itsAttr[PIPELINE]) next.pipeline = Attributes::getString(itsAttr[PIPELINE]);
     if (itsAttr[LIVE]) next.live = Attributes::getBool(itsAttr[LIVE]);
+    if (itsAttr[STEER]) {
+        auto tokens = Attributes::getTokenList(itsAttr[STEER]);
+        if (tokens.size() < 2 || !tokens.front().isDel('{') || !tokens.back().isDel('}'))
+            throw OpalException("CATALYST", "STEER expects a list of quoted selectors in braces.");
+        tokens.pop_front();
+        tokens.pop_back();
+        next.steer.clear();
+        while (!tokens.empty()) {
+            if (!tokens.front().isString() || tokens.front().getString().empty())
+                throw OpalException("CATALYST", "Expected a quoted occurrence->attribute selector.");
+            next.steer.push_back(Util::toUpper(tokens.front().getString()));
+            tokens.pop_front();
+            if (tokens.empty()) break;
+            if (!tokens.front().isDel(',') || tokens.size() == 1)
+                throw OpalException("CATALYST", "Expected a comma followed by another STEER selector.");
+            tokens.pop_front();
+        }
+    }
     if (itsAttr[PNG]) next.png = Attributes::getBool(itsAttr[PNG]);
     if (itsAttr[EXTRACT_EVERY]) {
         const double interval = Attributes::getReal(itsAttr[EXTRACT_EVERY]);

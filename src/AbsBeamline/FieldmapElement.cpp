@@ -20,6 +20,7 @@
 #include "AbsBeamline/BeamlineVisitor.h"
 #include "BeamlineGeometry/Geometry.h"
 #include "Fields/Fieldmap.h"
+#include "Fields/G4BL3DGrid.h"
 #include "PartBunch/PartBunch.h"
 #include "Utilities/GeneralOpalException.h"
 
@@ -283,6 +284,11 @@ const std::string& FieldmapElement::getFieldMapFN() const { return filename_m; }
 void FieldmapElement::setBScale(double bscale) { bscale_m = bscale; }
 
 double FieldmapElement::getBScale() const { return bscale_m; }
+
+bool FieldmapElement::hasElectricField() const {
+    const auto* grid = dynamic_cast<const G4BL3DGrid*>(fieldmap_m);
+    return grid && grid->hasEField();
+}
 
 void FieldmapElement::setEScale(double escale) { escale_m = escale; }
 

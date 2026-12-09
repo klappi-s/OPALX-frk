@@ -111,6 +111,19 @@ TEST_F(CatalystDeckTest, RejectsInvalidCameras) {
     EXPECT_NO_THROW(OpalCatalyst::settings().appendCameraArguments(args));
 }
 
+// Steering entries survive unrelated CATALYST commands, normalize case, and clear with {}.
+TEST_F(CatalystDeckTest, ReplacesAndClearsSteeringSelectors) {
+    run(R"(CATALYST, STEER={"cell::cav->lag","CELL[2]::CAV[*]->VOLT"};)");
+    run("CATALYST, PNG=FALSE;");
+    EXPECT_EQ(OpalCatalyst::settings().steer,
+              (std::vector<std::string>{"CELL::CAV->LAG", "CELL[2]::CAV[*]->VOLT"}));
+    run(R"(CATALYST, STEER={"GUN->VOLT"};)");
+    EXPECT_EQ(OpalCatalyst::settings().steer, (std::vector<std::string>{"GUN->VOLT"}));
+    EXPECT_THROW(run(R"(CATALYST, STEER={"GUN->VOLT",};)"), OpalException);
+    run("CATALYST, STEER={};");
+    EXPECT_TRUE(OpalCatalyst::settings().steer.empty());
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     ippl::initialize(argc, argv);

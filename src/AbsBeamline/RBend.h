@@ -7,6 +7,7 @@
 #include <Kokkos_Core.hpp>
 
 #include <cstddef>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -122,6 +123,12 @@ public:
     void initialiseReferencePath(double mass, double charge, double timeStep);
     /// Path length used by downstream placement; physical pole-face geometry is unchanged.
     double getPlacementPathLength() const;
+
+    /// Host coefficients before charge and design-energy scaling, in field order.
+    std::span<const double> getFieldComponents(bool skew) const {
+        const auto& coefficients = skew ? skewComponentsHost_m : normalComponentsHost_m;
+        return {coefficients.data(), coefficients.extent(0)};
+    }
 
     /// @brief Store the normal/skew multipole coefficients into the device views
     ///        read by apply()/computeFieldHost().

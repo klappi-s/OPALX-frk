@@ -134,6 +134,8 @@ class Scene:
         parser.add_argument("--camera-fit", nargs="+", choices=("STYLE", "SCENE"), default=["STYLE"])
         parser.add_argument("--camera-angle", action="append", type=_camera_angle, metavar="AZ,EL")
         parser.add_argument("--zoom", type=float, nargs="+", default=[1.0])
+        parser.add_argument("--steer", choices=("ON", "OFF"), default="OFF")
+        parser.add_argument("--ippl-steering-dir", type=Path)
         args, _ = parser.parse_known_args(catalyst.get_args())
         self.fits = args.camera_fit
         count = len(self.fits)
@@ -145,6 +147,12 @@ class Scene:
             angles = angles * count
         elif len(angles) != count:
             parser.error("--camera-angle requires one pair or one per --camera-fit")
+
+        if args.steer == "ON":
+            import sys
+            sys.path.insert(0, str(args.ippl_steering_dir))
+            from ippl_steering import create_scalar_controls
+            self.steering = create_scalar_controls()
 
         self.options = catalyst.Options()
         self.options.EnableCatalystLive = int(args.live == "ON")

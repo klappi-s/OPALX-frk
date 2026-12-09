@@ -178,6 +178,9 @@ public:
 
     double getEScale() const;
 
+    /// True when the loaded static map carries a nonzero electric field.
+    bool hasElectricField() const;
+
     /**
      * @brief Read the map back to front: mirror it in z and negate the longitudinal
      *        component. Only G4beamline cylinder maps support this.

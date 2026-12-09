@@ -24,7 +24,9 @@
 class MultipoleRep : public Multipole {
 public:
     /// Constructor with given name.
-    explicit MultipoleRep(const std::string& name);
+    enum class Family { Multipole, Quadrupole };
+    explicit MultipoleRep(const std::string& name, Family family = Family::Multipole);
+    Family getFamily() const { return family_m; }
 
     MultipoleRep();
     MultipoleRep(const MultipoleRep&);
@@ -53,6 +55,7 @@ public:
 private:
     /// Multipole geometry.
     Geometry geometry;
+    Family family_m = Family::Multipole;
 
     // Not implemented.
     void operator=(const MultipoleRep&);

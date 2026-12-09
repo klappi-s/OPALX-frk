@@ -17,6 +17,7 @@ public:
         std::filesystem::path pipeline = "particles";
         bool live = true;
         bool png = false;
+        std::vector<std::string> steer;
         int extractEvery = 1;
         std::vector<std::string> cameraFits{"STYLE"};
         std::vector<double> cameraAngles;  // Azimuth/elevation pairs. Empty uses the pipeline default.
@@ -32,7 +33,7 @@ public:
     static const Settings& settings();
 
 private:
-    enum { PIPELINE, LIVE, PNG, EXTRACT_EVERY, GEOMETRY, CAMERA_FIT, CAMERA_ANGLE, ZOOM, SIZE };
+    enum { PIPELINE, LIVE, PNG, EXTRACT_EVERY, GEOMETRY, CAMERA_FIT, CAMERA_ANGLE, ZOOM, STEER, SIZE };
     OpalCatalyst(const std::string& name, OpalCatalyst* parent);
     static OpalCatalyst& exemplar();
     Settings settings_m;

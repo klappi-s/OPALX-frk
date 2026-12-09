@@ -113,7 +113,7 @@ public:
             Vector_t<double, 3>&, Vector_t<double, 3>&);
 
     template <class T>
-    void visit(const T&, BeamlineVisitor&, PartBunch_t&);
+    std::shared_ptr<T> visit(const T&, BeamlineVisitor&, PartBunch_t&);
 
     void prepareSections();
     void compute3DLattice();
@@ -168,7 +168,7 @@ private:
 };
 
 template <class T>
-inline void OpalBeamline::visit(const T& element, BeamlineVisitor&, PartBunch_t& bunch) {
+inline std::shared_ptr<T> OpalBeamline::visit(const T& element, BeamlineVisitor&, PartBunch_t& bunch) {
     std::shared_ptr<T> elptr(dynamic_cast<T*>(element.clone()));
 
     // Placement (both 6D-pose and ELEMEDGE) is resolved later, in one pass, by
@@ -177,10 +177,12 @@ inline void OpalBeamline::visit(const T& element, BeamlineVisitor&, PartBunch_t&
     elements_m.push_back(elptr);
     prepared_m                       = false;
     referencePathPlacementCompiled_m = false;
+    return elptr;
 }
 
 template <>
-inline void OpalBeamline::visit<Marker>(const Marker& /*element*/, BeamlineVisitor&, PartBunch_t&) {
+inline std::shared_ptr<Marker> OpalBeamline::visit<Marker>(const Marker& /*element*/, BeamlineVisitor&, PartBunch_t&) {
+    return {};
 }
 
 inline Vector_t<double, 3> OpalBeamline::transformTo(const Vector_t<double, 3>& r) const {

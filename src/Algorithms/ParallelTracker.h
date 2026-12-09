@@ -81,7 +81,7 @@ namespace opalx::spacecharge {
 }  // namespace opalx::spacecharge
 
 #ifdef IPPL_ENABLE_CATALYST
-namespace opalx { class ElementVizRegistry; }
+namespace opalx { class ElementVizRegistry; class ElementSteering; }
 #endif
 
 /**
@@ -192,6 +192,8 @@ private:
     double ringPeriod_m;             ///< One-turn path length for RING, or zero for LINE.
 
 #ifdef IPPL_ENABLE_CATALYST
+    void visitFlaggedElmPtr(const FlaggedElmPtr&) override;
+    std::unique_ptr<opalx::ElementSteering> steering_m;
     std::unique_ptr<opalx::ElementVizRegistry> elementVizRegistry_m;
 #endif
 
@@ -301,6 +303,9 @@ public:
 
     /// @brief Apply the algorithm to an RF cavity.
     void visitRFCavity(const RFCavity&) override;
+
+    /// Register the clone used for tracking when the deck requests Live steering.
+    void bindSteeringElement(std::shared_ptr<ElementBase> element);
 
     /// @brief Register and initialise an analytic time-dependent RF cavity.
     void visitVariableRFCavity(const VariableRFCavity&) override;
@@ -547,7 +552,7 @@ inline void ParallelTracker::visitDrift(const Drift& drift) {
 }
 
 inline void ParallelTracker::visitFieldmapElement(const FieldmapElement& fm) {
-    itsOpalBeamline_m.visit(fm, *this, *itsBunch_m);
+    bindSteeringElement(itsOpalBeamline_m.visit(fm, *this, *itsBunch_m));
 }
 
 inline void ParallelTracker::visitMonitor(const Monitor& monitor) {
@@ -559,7 +564,7 @@ inline void ParallelTracker::visitMarker(const Marker& marker) {
 }
 
 inline void ParallelTracker::visitMultipole(const Multipole& mult) {
-    itsOpalBeamline_m.visit(mult, *this, *itsBunch_m);
+    bindSteeringElement(itsOpalBeamline_m.visit(mult, *this, *itsBunch_m));
 }
 
 inline void ParallelTracker::visitMultipoleT(const MultipoleT& mult) {
@@ -567,11 +572,7 @@ inline void ParallelTracker::visitMultipoleT(const MultipoleT& mult) {
 }
 
 inline void ParallelTracker::visitRBend(const RBend& bend) {
-    itsOpalBeamline_m.visit(bend, *this, *itsBunch_m);
-}
-
-inline void ParallelTracker::visitRFCavity(const RFCavity& as) {
-    itsOpalBeamline_m.visit(as, *this, *itsBunch_m);
+    bindSteeringElement(itsOpalBeamline_m.visit(bend, *this, *itsBunch_m));
 }
 
 inline void ParallelTracker::visitVariableRFCavity(const VariableRFCavity& cavity) {
@@ -579,7 +580,7 @@ inline void ParallelTracker::visitVariableRFCavity(const VariableRFCavity& cavit
 }
 
 inline void ParallelTracker::visitSBend(const SBend& bend) {
-    itsOpalBeamline_m.visit(bend, *this, *itsBunch_m);
+    bindSteeringElement(itsOpalBeamline_m.visit(bend, *this, *itsBunch_m));
 }
 
 inline void ParallelTracker::visitScalingFFAMagnet(const ScalingFFAMagnet& ffa) {
@@ -591,7 +592,7 @@ inline void ParallelTracker::visitTravelingWave(const TravelingWave& tw) {
 }
 
 inline void ParallelTracker::visitSolenoid(const Solenoid& so) {
-    itsOpalBeamline_m.visit(so, *this, *itsBunch_m);
+    bindSteeringElement(itsOpalBeamline_m.visit(so, *this, *itsBunch_m));
 }
 
 inline void ParallelTracker::visitEnge(const endfieldmodel::Enge&) {}

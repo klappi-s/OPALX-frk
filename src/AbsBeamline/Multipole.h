@@ -1,6 +1,7 @@
 #ifndef OPALX_Multipole_HH
 #define OPALX_Multipole_HH
 
+#include <utility>
 #include "AbsBeamline/ElementBase.h"
 
 class Fieldmap;
@@ -56,6 +57,10 @@ public:
 
     // @brief Sets the n-th skew component with error
     void setSkewComponent(int n, double, double);
+
+    /// Physical nominal strength and additive error supplied to the component setter,
+    /// before division by order factorial. An absent component has zero strength/error.
+    std::pair<double, double> getComponentStrength(unsigned order, bool skew) const;
 
     // @brief Get index of maximal components
     size_t getMaxNormalComponentIndex() const;

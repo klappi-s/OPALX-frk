@@ -75,6 +75,7 @@
 #include "SpaceCharge/CartesianPIC3D/CartesianPIC3DFieldStorage.h"
 #include "Algorithms/ElementVizRegistry.h"
 #include "Algorithms/CatalystScene.h"
+#include "Algorithms/ElementSteering.h"
 #include "BasicActions/OpalCatalyst.h"
 #endif
 
@@ -192,6 +193,28 @@ void ParallelTracker::visitElementBase(const ElementBase& comp) {
     Tracker::visitElementBase(comp);
 }
 
+void ParallelTracker::visitRFCavity(const RFCavity& cavity) {
+    bindSteeringElement(itsOpalBeamline_m.visit(cavity, *this, *itsBunch_m));
+}
+
+void ParallelTracker::bindSteeringElement([[maybe_unused]] std::shared_ptr<ElementBase> clone) {
+#ifdef IPPL_ENABLE_CATALYST
+    if (steering_m) steering_m->bindElement(std::move(clone));
+#endif
+}
+
+#ifdef IPPL_ENABLE_CATALYST
+void ParallelTracker::visitFlaggedElmPtr(const FlaggedElmPtr& member) {
+    if (steering_m) {
+        auto* element = member.getElement();
+        steering_m->enter(element->getName(), member.getCounter(),
+                          dynamic_cast<const Beamline*>(element) == nullptr);
+    }
+    DefaultVisitor::visitFlaggedElmPtr(member);
+    if (steering_m) steering_m->leave();
+}
+#endif
+
 void ParallelTracker::visitLaser(const Laser&) {
     throw LogicalError(
             "ParallelTracker::visitLaser()",
@@ -284,6 +307,11 @@ void ParallelTracker::execute() {
     if (visualize && usedParaViewSession) {
         throw OpalException("CATALYST", "ParaView supports one Catalyst session per OPALX process. "
                                        "Enable visualization on one TRACK block or launch separate runs.");
+    }
+    steering_m.reset();
+    if (vizSettings.enabled.value_or(false) && !vizSettings.steer.empty()) {
+        if (!vizSettings.live) throw OpalException("CATALYST", "STEER requires LIVE=TRUE.");
+        steering_m = std::make_unique<opalx::ElementSteering>(OpalData::getInstance()->getP0() / Physics::c);
     }
 #endif
     // Populate the OpalBeamline and calculate coordinate transformations
@@ -655,8 +683,13 @@ void ParallelTracker::execute() {
         bool elementFields = false;
         auto* pic = spaceChargeSolver_m ? dynamic_cast<opalx::spacecharge::CartesianPIC3DAlgorithm*>(
                 &spaceChargeSolver_m->algorithm()) : nullptr;
+        auto steerReg = ippl::MakeVisRegistryRuntimePtr();
         if (fromDeck) {
+            ippl::ProxyWriter::ScalarControls labels;
+            if (steering_m) labels = steering_m->configure(vizSettings.steer, *steerReg);
             auto scene = opalx::prepareCatalystScene(geometryDescriptionWritten_m, pic && !bareTracking_m);
+            scene.pipeline.steer = bool(steering_m);
+            scene.pipeline.steeringLabels = std::move(labels);
             selfFields = scene.needsSelfField;
             adaptor = std::make_unique<ippl::CatalystAdaptor>(std::move(scene.pipeline));
             callbackEvery = vizSettings.live ? 1 : vizSettings.extractEvery;
@@ -715,7 +748,6 @@ void ParallelTracker::execute() {
             }
         }
 
-        auto steerReg = ippl::MakeVisRegistryRuntimePtr();
         adaptor->Initialize(steerReg);
         conduit_cpp::Node about;
         if (catalyst_about(conduit_cpp::c_node(&about)) == catalyst_status_ok
@@ -1020,6 +1052,9 @@ void ParallelTracker::execute() {
                         throw OpalException("CATALYST", "Global step exceeds the IPPL Catalyst cycle range.");
                     }
                     adaptor->Execute(static_cast<int>(step), fromDeck ? itsBunch_m->getT() : double(step));
+                    // Ring candidate and boundary checks only read descriptor geometry.
+                    // The next field evaluation uses the edited occurrence in every tracking mode.
+                    if (steering_m) steering_m->apply(step + 1);
                 }
             }
 #endif
@@ -1070,6 +1105,10 @@ void ParallelTracker::execute() {
                         segmentComplete ? 0 : stepsCompletedInSegment;
                 const std::string checkpointPath =
                         CheckpointFile::defaultPath(OpalData::getInstance()->getInputBasename());
+#ifdef IPPL_ENABLE_CATALYST
+                if (steering_m && steering_m->hasEdits())
+                    throw OpalException("CHECKPOINT", "Saving edited element steering values is unsupported.");
+#endif
                 CheckpointFile::write(checkpointPath, *itsBunch_m, nextSegment, nextSegmentSteps);
                 m << level2 << "Wrote checkpoint '" << checkpointPath << "' after global step "
                   << itsBunch_m->getGlobalTrackStep() << "." << endl;

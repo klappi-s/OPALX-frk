@@ -44,12 +44,12 @@ OpalQuadrupole::OpalQuadrupole()
 
     registerOwnership();
 
-    setElement(new MultipoleRep("QUADRUPOLE"));
+    setElement(new MultipoleRep("QUADRUPOLE", MultipoleRep::Family::Quadrupole));
 }
 
 OpalQuadrupole::OpalQuadrupole(const std::string& name, OpalQuadrupole* parent)
     : OpalElement(name, parent) {
-    setElement(new MultipoleRep(name));
+    setElement(new MultipoleRep(name, MultipoleRep::Family::Quadrupole));
 }
 
 OpalQuadrupole::~OpalQuadrupole() {}

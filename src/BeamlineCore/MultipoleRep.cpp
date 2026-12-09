@@ -36,9 +36,10 @@ namespace {
 MultipoleRep::MultipoleRep() : Multipole(), geometry() {}
 
 MultipoleRep::MultipoleRep(const MultipoleRep& multipole)
-    : Multipole(multipole), geometry(multipole.geometry) {}
+    : Multipole(multipole), geometry(multipole.geometry), family_m(multipole.family_m) {}
 
-MultipoleRep::MultipoleRep(const std::string& name) : Multipole(name), geometry() {}
+MultipoleRep::MultipoleRep(const std::string& name, Family family)
+    : Multipole(name), geometry(), family_m(family) {}
 
 MultipoleRep::~MultipoleRep() {}
 

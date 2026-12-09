@@ -7,6 +7,7 @@
 #include <Kokkos_Core.hpp>
 
 #include <cstddef>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -111,6 +112,12 @@ public:
     /// @brief Get the design energy.
     /// @return The design energy in eV.
     double getDesignEnergy() const override;
+
+    /// Host coefficients before charge and design-energy scaling, in field order.
+    std::span<const double> getFieldComponents(bool skew) const {
+        const auto& coefficients = skew ? skewComponentsHost_m : normalComponentsHost_m;
+        return {coefficients.data(), coefficients.extent(0)};
+    }
 
     /// @brief Store the normal/skew multipole coefficients into the device views
     ///        read by apply()/computeFieldHost().
