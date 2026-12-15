@@ -21,6 +21,8 @@ namespace viz {
     constexpr ElementTypeEntry elementTypeTable[] = {
         {ElementType::ANY, "ANY", false},
         {ElementType::BEAMLINE, "BEAMLINE", true},
+        {ElementType::BOX, "BOX", false},
+        {ElementType::FIELDMAP, "FIELDMAP", true},
         {ElementType::COLLIMATOR, "COLLIMATOR", false},
         {ElementType::DRIFT, "DRIFT", false},
         {ElementType::LASER, "LASER", false},

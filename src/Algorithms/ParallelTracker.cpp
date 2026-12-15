@@ -21,6 +21,7 @@
 #include "AbsBeamline/VariableRFCavity.h"
 
 #include <algorithm>
+#include <format>
 #include <array>
 #include <cfloat>
 #include <cmath>
@@ -299,8 +300,13 @@ void ParallelTracker::execute() {
 #ifdef IPPL_ENABLE_CATALYST
     const auto& vizSettings = OpalCatalyst::settings();
     const bool fromDeck = vizSettings.enabled.has_value();
-    if (vizSettings.enabled.value_or(false) && vizSettings.paraviewAutostart && !vizSettings.live) {
-        throw OpalException("CATALYST", "PARAVIEW_AUTOSTART=TRUE requires LIVE=TRUE.");
+    const auto liveMode = vizSettings.liveMode();
+    if (vizSettings.enabled.value_or(false) && liveMode != "MANUAL" && !vizSettings.live) {
+        throw OpalException("CATALYST", "A configured Live service requires LIVE=TRUE.");
+    }
+    if (vizSettings.enabled.value_or(false) && (vizSettings.servicePort || vizSettings.waitForClient)
+            && liveMode != "PVSERVER" && liveMode != "TRAME") {
+        throw OpalException("CATALYST", "SERVICE_PORT and WAIT_FOR_CLIENT require PVSERVER or TRAME.");
     }
     const char* envVis = std::getenv("IPPL_CATALYST_VIS");
     const bool visualize = fromDeck ? (*vizSettings.enabled && (vizSettings.png || vizSettings.live))
@@ -669,10 +675,13 @@ void ParallelTracker::execute() {
     preparationState.finish();
 
 #ifdef IPPL_ENABLE_CATALYST
+    opalx::CatalystService liveService;
+    opalx::CatalystDiagnostics browserDiagnostics;
     std::unique_ptr<ippl::CatalystAdaptor> adaptor;
     std::vector<std::pair<size_t, ippl::ParticleChannelHandle>> catalystParticleHandles;
     int callbackEvery = 1;
     elementVizRegistry_m.reset();
+    lossSession_m.clear();
 
     auto rowsFromMatrix = [](const matrix3x3_t& m) {
         return std::array<Vector_t<double, 3>, 3>{
@@ -686,7 +695,7 @@ void ParallelTracker::execute() {
         bool elementFields = false;
         auto* pic = spaceChargeSolver_m ? dynamic_cast<opalx::spacecharge::CartesianPIC3DAlgorithm*>(
                 &spaceChargeSolver_m->algorithm()) : nullptr;
-        std::string desktopSession;
+        std::string liveSession;
         auto steerReg = ippl::MakeVisRegistryRuntimePtr();
         if (fromDeck) {
             ippl::ProxyWriter::ScalarControls labels;
@@ -694,8 +703,24 @@ void ParallelTracker::execute() {
             auto scene = opalx::prepareCatalystScene(geometryDescriptionWritten_m, pic && !bareTracking_m);
             scene.pipeline.steer = bool(steering_m);
             scene.pipeline.steeringLabels = std::move(labels);
-            desktopSession = std::move(scene.desktopSession);
+            liveSession = std::move(scene.liveSession);
             selfFields = scene.needsSelfField;
+            if (liveMode == "TRAME") {
+                lossSession_m = liveSession;
+                browserDiagnostics.open(liveSession);
+                if (steering_m) steering_m->openBrowserJournal(liveSession);
+                scene.pipeline.arguments.push_back("--browser-bunches");
+                const auto& containers = itsBunch_m->getParticleContainers();
+                for (size_t index = 0; index < containers.size(); ++index)
+                    if (containers[index]) scene.pipeline.arguments.push_back(std::to_string(index));
+                for (size_t index = 0; index < containers.size(); ++index)
+                    if (containers[index])
+                        scene.pipeline.arguments.push_back(std::format("--browser-charge={}", itsBunch_m->getChargePerParticle(index)));
+                if (pic && !bareTracking_m) {
+                    selfFields = true;
+                    scene.pipeline.arguments.push_back("--browser-self-field");
+                }
+            }
             adaptor = std::make_unique<ippl::CatalystAdaptor>(std::move(scene.pipeline));
             callbackEvery = vizSettings.live ? 1 : vizSettings.extractEvery;
         } else {
@@ -759,7 +784,7 @@ void ParallelTracker::execute() {
             && about.has_path("catalyst/implementation")) {
             usedParaViewSession = about["catalyst/implementation"].as_string() == "paraview";
         }
-        opalx::startCatalystDesktop(desktopSession, bool(steering_m));
+        liveService.start(liveSession, bool(steering_m));
     }
 #endif
 
@@ -925,7 +950,7 @@ void ParallelTracker::execute() {
                 // Decay-like global processes may have created daughters and marked parents
                 // invalid. Delete the parents before time/reference updates so they do not
                 // contribute to post-step moments.
-                deleteInvalidParticles(false, m, "global processes");
+                deleteInvalidParticles(Removal::GlobalProcess, m, "global processes");
             }
 
             // Small sanity check
@@ -984,7 +1009,7 @@ void ParallelTracker::execute() {
             // Single flush of all marks accumulated this step.
             if (nStepMarked > 0) {
                 deleteInvalidParticles(
-                        true, m,
+                        Removal::BeamLoss, m,
                         "transverse aperture / " + std::to_string(sigmas) + "-sigma boundary");
             }
 
@@ -1025,6 +1050,7 @@ void ParallelTracker::execute() {
 #ifdef IPPL_ENABLE_CATALYST
             {
                 const auto step = itsBunch_m->getGlobalTrackStep();
+                browserDiagnostics.sample(*itsBunch_m, step);
                 if (adaptor && step % callbackEvery == 0) {
                     // Update the bunch-frame transform on each particle channel
                     // so ParaView can transform geometry into the bunch frame.
@@ -1550,7 +1576,7 @@ void ParallelTracker::computeExternalFields(
     const size_t nSourceMarked = boundaryControlled_m ? 0 : markBackwardParticlesAtSourcePlane();
     if (nSourceMarked > 0) {
         deleteInvalidParticles(
-                true, msg, "backward source-plane particles during external-field evaluation");
+                Removal::BeamLoss, msg, "backward source-plane particles during external-field evaluation");
     }
 
     forEachElementInBunchFrame(
@@ -1791,12 +1817,12 @@ size_t ParallelTracker::applyGlobalProcesses(double dt) {
 }
 
 size_t ParallelTracker::deleteInvalidParticles(
-        bool activeOnly, Inform& m, const std::string& reason) {
+        Removal removal, Inform& m, const std::string& reason) {
     const size_t nContainers = itsBunch_m->getNumParticleContainers();
     size_t nDeleted          = 0;
 
     for (size_t ci = 0; ci < nContainers; ++ci) {
-        if (activeOnly && !itsBunch_m->isPcActive(ci)) {
+        if (removal == Removal::BeamLoss && !itsBunch_m->isPcActive(ci)) {
             continue;
         }
         auto pc = itsBunch_m->getParticleContainer(ci);
@@ -1804,6 +1830,11 @@ size_t ParallelTracker::deleteInvalidParticles(
             continue;
         }
 
+#ifdef IPPL_ENABLE_CATALYST
+        if (removal == Removal::BeamLoss && !lossSession_m.empty()) {
+            opalx::recordCatalystLosses(lossSession_m, itsBunch_m->getGlobalTrackStep() + 1, ci, *pc);
+        }
+#endif
         const size_t nContainerDeleted = pc->deleteInvalidParticles();
         nDeleted += nContainerDeleted;
         if (nContainerDeleted > 0) {

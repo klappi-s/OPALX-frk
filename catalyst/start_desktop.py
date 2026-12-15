@@ -10,19 +10,23 @@ import sys
 import time
 
 
-def paraview_executable():
+def paraview_executable(name="paraview"):
     override = os.environ.get("OPALX_PARAVIEW_EXECUTABLE")
     if override:
-        return override
+        if name == "paraview":
+            return override
+        sibling = Path(override).resolve().with_name(name)
+        if sibling.is_file() and os.access(sibling, os.X_OK):
+            return str(sibling)
     for item in os.environ.get("CATALYST_IMPLEMENTATION_PATHS", "").split(os.pathsep):
         if item:
             for parent in Path(item).resolve().parents:
-                binary = parent / "bin/paraview"
+                binary = parent / "bin" / name
                 if binary.is_file() and os.access(binary, os.X_OK):
                     return str(binary)
-    binary = shutil.which("paraview")
+    binary = shutil.which(name)
     if not binary:
-        raise RuntimeError("Set OPALX_PARAVIEW_EXECUTABLE to the ParaView GUI executable.")
+        raise RuntimeError(f"Cannot find {name} alongside Catalyst. Add the matching ParaView bin directory to PATH.")
     return binary
 
 

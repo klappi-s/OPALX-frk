@@ -43,12 +43,47 @@ TEST_F(CatalystDeckTest, RetainsOutputSettings) {
 
 // Autostart is opt-in. Repeated commands retain it until explicitly disabled.
 TEST_F(CatalystDeckTest, RetainsDesktopAutostart) {
-    EXPECT_FALSE(OpalCatalyst::settings().paraviewAutostart);
+    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "MANUAL");
     run("CATALYST, PARAVIEW_AUTOSTART=TRUE; CATALYST, PNG=FALSE;");
-    EXPECT_TRUE(OpalCatalyst::settings().paraviewAutostart);
+    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "DESKTOP");
     EXPECT_TRUE(OpalCatalyst::settings().live);
     run("CATALYST, PARAVIEW_AUTOSTART=FALSE;");
-    EXPECT_FALSE(OpalCatalyst::settings().paraviewAutostart);
+    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "MANUAL");
+}
+
+// Hosted modes use an independent service port and validate explicit desktop aliases.
+TEST_F(CatalystDeckTest, ConfiguresHostedLive) {
+    run(R"(CATALYST, LIVE_MODE="trame", SERVICE_PORT=8080, WAIT_FOR_CLIENT=15;)");
+    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "TRAME");
+    EXPECT_EQ(OpalCatalyst::settings().servicePort, 8080);
+    EXPECT_EQ(OpalCatalyst::settings().waitForClient, 15);
+    EXPECT_THROW(run("CATALYST, PARAVIEW_AUTOSTART=TRUE;"), OpalException);
+    EXPECT_THROW(run("CATALYST, SERVICE_PORT=65536;"), OpalException);
+    EXPECT_THROW(run("CATALYST, WAIT_FOR_CLIENT=-1;"), OpalException);
+    EXPECT_THROW(run(R"(CATALYST, LIVE_MODE="UNKNOWN";)"), OpalException);
+    run(R"(CATALYST, LIVE_MODE="PVSERVER";)");
+    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "PVSERVER");
+}
+
+// The ten default diagnostics follow the browser order. Explicit lists accept the native
+// statistics names, preserve order, ignore duplicates and reject unsupported names or cadence.
+TEST_F(CatalystDeckTest, ConfiguresBrowserDiagnostics) {
+    const auto columnNames = [] {
+        std::vector<std::string_view> names;
+        for (auto index : OpalCatalyst::settings().diagnostics)
+            names.push_back(OpalCatalyst::DIAGNOSTIC_NAMES.at(index));
+        return names;
+    };
+    EXPECT_EQ(columnNames(), (std::vector<std::string_view>{
+        "energy", "dE", "emit_x", "rms_x", "emit_y", "rms_y", "emit_s", "rms_s", "charge", "numParticles"}));
+    run(R"(CATALYST, DIAGNOSTICS={"EMIT_S","ENERGY","emit_s","emit_x","emit_y","mean_y","mean_x","DE"}, DIAGNOSTICS_EVERY=3;)");
+    EXPECT_EQ(columnNames(), (std::vector<std::string_view>{
+        "emit_s", "energy", "emit_x", "emit_y", "mean_y", "mean_x", "dE"}));
+    EXPECT_EQ(OpalCatalyst::settings().diagnosticsEvery, 3);
+    EXPECT_THROW(run(R"(CATALYST, DIAGNOSTICS={"unknown"};)"), OpalException);
+    EXPECT_THROW(run("CATALYST, DIAGNOSTICS_EVERY=1.5;"), OpalException);
+    run("CATALYST, DIAGNOSTICS={};");
+    EXPECT_TRUE(OpalCatalyst::settings().diagnostics.empty());
 }
 
 // A quoted word resembling a boolean is a case-sensitive model path.

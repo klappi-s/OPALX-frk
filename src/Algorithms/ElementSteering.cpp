@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "Algorithms/ElementSteering.h"
 
 #include "AbsBeamline/ElementBase.h"
@@ -163,6 +164,15 @@ ippl::ProxyWriter::ScalarControls opalx::ElementSteering::configure(
     return labels;
 }
 
+void opalx::ElementSteering::openBrowserJournal(const std::string& session) {
+    std::string error;
+    if (ippl::Comm->rank() == 0) {
+        journal_m.open(std::filesystem::path(session) / "steering.csv");
+        if (!journal_m) error = "Cannot open browser steering journal in " + session;
+    }
+    checkCatalystSetup(error);
+}
+
 void opalx::ElementSteering::apply(unsigned long long effectiveStep) {
     // Each registered proxy has one scalar. NaN denotes a control with no pending edit.
     std::vector<double> edits(controls_m.size(), std::numeric_limits<double>::quiet_NaN());
@@ -182,6 +192,8 @@ void opalx::ElementSteering::apply(unsigned long long effectiveStep) {
             edits[i] = value;
         }
         if (!valid) {
+            if (journal_m.is_open())
+                journal_m << std::format("rejected,{},,\n", effectiveStep) << std::flush;
             *ippl::Info << "Rejected non-finite element steering batch before step "
                         << effectiveStep << endl;
             std::ranges::fill(edits, std::numeric_limits<double>::quiet_NaN());
@@ -205,6 +217,8 @@ void opalx::ElementSteering::apply(unsigned long long effectiveStep) {
             target.applied = edits[i];
         }
         control.proposed = edits[i];
+        if (journal_m.is_open())
+            journal_m << std::format("applied,{},{},{}\n", effectiveStep, control.key, edits[i]) << std::flush;
         control.mixed    = false;
         edited_m         = true;
     }

@@ -1,10 +1,19 @@
+// Checks host-side display geometry for bends, slit jaws and offset field maps. One rank suffices.
 #include <cmath>
+#include "BeamlineCore/BoxRep.h"
+#include "BeamlineCore/FieldmapElementRep.h"
 #include "BeamlineCore/SBendRep.h"
 #include "Structure/MeshGenerator.h"
 #include "gtest/gtest.h"
 
 class MeshGeneratorTest : public ::testing::Test {
 protected:
+    static ElementDescription describe(const ElementBase& element) {
+        MeshGenerator generator;
+        generator.describe(element);
+        return generator.descriptions_m.at(0);
+    }
+
     static void checkBend(double horizontal, double vertical, bool finite, bool shared) {
         SBendRep bend("BEND");
         bend.getGeometry() = Geometry::makeSBend(1.0, 0.5);
@@ -13,7 +22,7 @@ protected:
                 finite ? std::vector<double>{horizontal, vertical} : std::vector<double>{1e6, 1e6});
         const auto aperture = bend.getAperture();
         MeshGenerator generator;
-        if (shared) generator.setDriftReference(horizontal, vertical);
+        if (shared) generator.setDriftReference(vertical, horizontal);
         generator.add(bend);
         ASSERT_EQ(generator.elements_m.size(), 1u);
         const auto& mesh = generator.elements_m.front();
@@ -30,8 +39,36 @@ protected:
     }
 };
 
+// A bend without a finite aperture still receives a finite display radius.
 TEST_F(MeshGeneratorTest, UnboundedApertureGetsDisplayDefault) {
     checkBend(0.05, 0.05, false, false);
 }
+// A supplied beamline radius replaces the fallback for an unbounded aperture.
 TEST_F(MeshGeneratorTest, UnboundedApertureUsesSharedSupport) { checkBend(0.2, 0.1, false, true); }
+// The generated bend keeps an explicitly supplied rectangular aperture.
 TEST_F(MeshGeneratorTest, FiniteApertureKeepsItsDimensions) { checkBend(0.03, 0.02, true, false); }
+
+// A solid jaw uses the two half-sizes of its absorbing material even without an aperture setting.
+TEST_F(MeshGeneratorTest, BoxDescriptionUsesMaterialDimensions) {
+    BoxRep jaw("JAW");
+    jaw.setHalfSize(0.4, 0.346);
+    jaw.getGeometry().setElementLength(0.1);
+    const auto desc = describe(jaw);
+    EXPECT_EQ(desc.type, "BOX");
+    EXPECT_EQ(desc.transverseKind, "rectangular");
+    EXPECT_DOUBLE_EQ(desc.semiX, 0.4);
+    EXPECT_DOUBLE_EQ(desc.semiY, 0.346);
+    EXPECT_DOUBLE_EQ(desc.length, 0.1);
+}
+
+// The local origin and the start of an asymmetric shim map are distinct in the display description.
+TEST_F(MeshGeneratorTest, FieldmapDescriptionPreservesStart) {
+    FieldmapElementRep shim("SHIM");
+    shim.getGeometry().setElementLength(0.73);
+    shim.getGeometry().setStartZ(-1.38);
+    const auto desc = describe(shim);
+    EXPECT_EQ(desc.type, "FIELDMAP");
+    EXPECT_DOUBLE_EQ(desc.position(2), 0.0);
+    EXPECT_DOUBLE_EQ(desc.startZ, -1.38);
+    EXPECT_DOUBLE_EQ(desc.length, 0.73);
+}

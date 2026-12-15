@@ -1,6 +1,7 @@
 #ifndef OPAL_ALGORITHMS_ELEMENTSTEERING_H
 #define OPAL_ALGORITHMS_ELEMENTSTEERING_H
 
+#include <fstream>
 #include <map>
 #include <memory>
 #include <string>
@@ -25,6 +26,7 @@ namespace opalx {
         void leave() { path_m.pop_back(); }
         ippl::ProxyWriter::ScalarControls configure(
                 const std::vector<std::string>& selectors, ippl::VisRegistryRuntime& registry);
+        void openBrowserJournal(const std::string& session);
         void apply(unsigned long long effectiveStep);
         bool hasEdits() const { return edited_m; }
 
@@ -46,6 +48,7 @@ namespace opalx {
         Path path_m;
         std::map<Path, std::shared_ptr<ElementBase>> occurrences_m;
         std::vector<Control> controls_m;
+        std::ofstream journal_m;
         bool edited_m = false;
     };
 }  // namespace opalx

@@ -19,9 +19,13 @@ def check_blocks(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--from-json", type=Path)
+    parser.add_argument("--style", type=Path)
     parser.add_argument("model", type=Path)
     args = parser.parse_args()
     if args.from_json:
         converter = Path(__file__).with_name("element_positions.py")
-        subprocess.run([sys.executable, converter, args.from_json, "--out", args.model], check=True)
+        command = [sys.executable, converter, args.from_json, "--out", args.model]
+        if args.style:
+            command.extend(["--style", args.style])
+        subprocess.run(command, check=True)
     check_blocks(args.model)

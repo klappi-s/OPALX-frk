@@ -5,6 +5,7 @@
 #include "Utilities/OpalException.h"
 #include "Utilities/Util.h"
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -15,6 +16,11 @@ OpalCatalyst::OpalCatalyst() : Action(SIZE, "CATALYST", "Configure the OPALX Cat
     itsAttr[LIVE] = Attributes::makeBool("LIVE", "Enable the Catalyst Live connection.");
     itsAttr[PARAVIEW_AUTOSTART] = Attributes::makeBool(
             "PARAVIEW_AUTOSTART", "Open a local ParaView Live desktop with the selected scene.");
+    itsAttr[DIAGNOSTICS] = Attributes::makeTokenList("DIAGNOSTICS", "Per-bunch observables to publish to the browser.");
+    itsAttr[DIAGNOSTICS_EVERY] = Attributes::makeReal("DIAGNOSTICS_EVERY", "Completed tracking steps between browser diagnostic samples.");
+    itsAttr[LIVE_MODE] = Attributes::makeUpperCaseString("LIVE_MODE", "MANUAL, DESKTOP, PVSERVER or TRAME.");
+    itsAttr[SERVICE_PORT] = Attributes::makeReal("SERVICE_PORT", "Local port for the hosted service. Zero selects a free port.");
+    itsAttr[WAIT_FOR_CLIENT] = Attributes::makeReal("WAIT_FOR_CLIENT", "Maximum seconds to wait for the first hosted client.");
     itsAttr[PNG] = Attributes::makeBool("PNG", "Write images of the selected scene.");
     itsAttr[EXTRACT_EVERY] = Attributes::makeReal("EXTRACT_EVERY", "PNG interval in global steps.");
     itsAttr[GEOMETRY] = Attributes::makeTokenList("GEOMETRY", "TRUE, FALSE or a quoted VTM path.");
@@ -74,12 +80,69 @@ void OpalCatalyst::Settings::appendCameraArguments(std::vector<std::string>& arg
     }
 }
 
+std::string OpalCatalyst::Settings::liveMode() const {
+    const auto mode = selectedMode.value_or(desktopSetting.value_or(false) ? "DESKTOP" : "MANUAL");
+    if (mode != "MANUAL" && mode != "DESKTOP" && mode != "PVSERVER" && mode != "TRAME") {
+        throw OpalException("CATALYST", "LIVE_MODE expects MANUAL, DESKTOP, PVSERVER or TRAME.");
+    }
+    if (selectedMode && desktopSetting && mode != (*desktopSetting ? "DESKTOP" : "MANUAL")) {
+        throw OpalException("CATALYST", "LIVE_MODE conflicts with PARAVIEW_AUTOSTART.");
+    }
+    return mode;
+}
+
 void OpalCatalyst::execute() {
     auto next = settings();
     if (!next.enabled.has_value()) next.enabled = false;
     if (itsAttr[PIPELINE]) next.pipeline = Attributes::getString(itsAttr[PIPELINE]);
     if (itsAttr[LIVE]) next.live = Attributes::getBool(itsAttr[LIVE]);
-    if (itsAttr[PARAVIEW_AUTOSTART]) next.paraviewAutostart = Attributes::getBool(itsAttr[PARAVIEW_AUTOSTART]);
+    if (itsAttr[PARAVIEW_AUTOSTART]) next.desktopSetting = Attributes::getBool(itsAttr[PARAVIEW_AUTOSTART]);
+    if (itsAttr[LIVE_MODE]) next.selectedMode = Attributes::getString(itsAttr[LIVE_MODE]);
+    next.liveMode();
+    auto integerOption = [&](auto index, int maximum, int& value) {
+        if (!itsAttr[index]) return;
+        const auto input = Attributes::getReal(itsAttr[index]);
+        if (!(input >= 0 && input <= maximum && input == std::floor(input))) {
+            throw OpalException("CATALYST", index == SERVICE_PORT
+                ? "SERVICE_PORT expects an integer from 0 to 65535."
+                : "WAIT_FOR_CLIENT expects a nonnegative integer number of seconds.");
+        }
+        value = static_cast<int>(input);
+    };
+    integerOption(SERVICE_PORT, 65535, next.servicePort);
+    integerOption(WAIT_FOR_CLIENT, std::numeric_limits<int>::max(), next.waitForClient);
+    if (itsAttr[DIAGNOSTICS]) {
+        next.diagnostics.clear();
+        auto tokens = Attributes::getTokenList(itsAttr[DIAGNOSTICS]);
+        if (tokens.size() < 2 || !tokens.front().isDel('{') || !tokens.back().isDel('}'))
+            throw OpalException("CATALYST", "DIAGNOSTICS expects a list of quoted column names in braces.");
+        tokens.pop_front();
+        tokens.pop_back();
+        while (!tokens.empty()) {
+            if (!tokens.front().isString())
+                throw OpalException("CATALYST", "Expected a quoted diagnostic name.");
+            auto name = tokens.front().getString();
+            tokens.pop_front();
+            const auto match = std::ranges::find_if(DIAGNOSTIC_NAMES, [&](auto column) {
+                return Util::toUpper(std::string(column)) == Util::toUpper(name);
+            });
+            if (match == DIAGNOSTIC_NAMES.end())
+                throw OpalException("CATALYST", "Unknown beam diagnostic: " + name);
+            const auto index = static_cast<size_t>(match - DIAGNOSTIC_NAMES.begin());
+            if (std::ranges::find(next.diagnostics, index) == next.diagnostics.end())
+                next.diagnostics.push_back(index);
+            if (tokens.empty()) break;
+            if (!tokens.front().isDel(',') || tokens.size() == 1)
+                throw OpalException("CATALYST", "Expected a comma and another diagnostic name.");
+            tokens.pop_front();
+        }
+    }
+    if (itsAttr[DIAGNOSTICS_EVERY]) {
+        const double interval = Attributes::getReal(itsAttr[DIAGNOSTICS_EVERY]);
+        if (!(interval >= 1 && interval <= std::numeric_limits<int>::max() && interval == std::floor(interval)))
+            throw OpalException("CATALYST", "DIAGNOSTICS_EVERY expects a positive integer.");
+        next.diagnosticsEvery = static_cast<int>(interval);
+    }
     if (itsAttr[STEER]) {
         auto tokens = Attributes::getTokenList(itsAttr[STEER]);
         if (tokens.size() < 2 || !tokens.front().isDel('{') || !tokens.back().isDel('}'))

@@ -59,6 +59,7 @@ Examples
 import argparse
 import json
 import math
+import runpy
 import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -98,6 +99,8 @@ CATEGORY_IDS = {
 # PSI-specific values if they are available.
 ETYPE_COLORS = {
     'DRIFT': (0.65, 0.65, 0.65),
+    'BOX': (0.50, 0.50, 0.50),
+    'FIELDMAP': (0.42, 0.57, 0.68),
     'COLLIMATOR': (0.50, 0.35, 0.20),
     'SBEND': (0.90, 0.10, 0.10),
     'RBEND': (0.90, 0.10, 0.10),
@@ -127,6 +130,7 @@ _CATEGORIES = {
     'RBEND': 'Bends',
     'RBEND3D': 'Bends',
     'COLLIMATOR': 'Collimators',
+    'BOX': 'Collimators',
     'RFCAVITY': 'Cavities',
     'TRAVELINGWAVE': 'Cavities',
     'CONSTANTEFIELDCAVITY': 'Cavities',
@@ -416,28 +420,28 @@ def hollow_rectangular_tube(length, semi_x, semi_y, inner_scale=0.45, z0=0.0):
     return sweep_profile(path, loops, caps=False)
 
 
-def build_quadrupole(length, semi_x, semi_y):
-    """Four pole pieces around the aperture.
-
-    Pole thickness scales with the aperture but is clamped to a reasonable
-    absolute range so that very large apertures (e.g. test decks with
-    HAPERT/VAPERT = 2 m) still show four distinct poles instead of a solid
-    cylinder.
-    """
-    pole_thick_x = min(max(0.45 * semi_x, 0.05), 0.3)
-    pole_thick_y = min(max(0.45 * semi_y, 0.05), 0.3)
-    pole_long_x = min(max(0.75 * semi_x, 0.1), 0.5)
-    pole_long_y = min(max(0.75 * semi_y, 0.1), 0.5)
+def build_quadrupole(length, semi_x, semi_y, pole_depth=None):
+    """Four poles outside the bore. A zero radial depth draws only their inner faces."""
+    if pole_depth is not None and (not math.isfinite(pole_depth) or pole_depth < 0):
+        raise ValueError("pole_depth must be a finite, nonnegative length in metres")
 
     poles = []
-    hw, hh = pole_thick_x, pole_long_y
-    for sign in (+1, -1):
-        xc = sign * (semi_x + hw)
-        poles.append(pv.Box(bounds=[xc - hw, xc + hw, -hh, hh, 0.0, length]))
-    hw, hh = pole_long_x, pole_thick_y
-    for sign in (+1, -1):
-        yc = sign * (semi_y + hh)
-        poles.append(pv.Box(bounds=[-hw, hw, yc - hh, yc + hh, 0.0, length]))
+    for axis, (bore, cross_bore) in enumerate(((semi_x, semi_y), (semi_y, semi_x))):
+        half_width = min(max(0.75 * cross_bore, 0.1), 0.5)
+        depth = 2 * min(max(0.45 * bore, 0.05), 0.3) if pole_depth is None else pole_depth
+        for sign in (+1, -1):
+            if depth == 0:
+                center = [0., 0., length / 2]
+                center[axis] = sign * bore
+                inward = [0., 0., 0.]
+                inward[axis] = -sign
+                pole = pv.Plane(center=center, direction=inward, i_size=length,
+                                j_size=2 * half_width, i_resolution=1, j_resolution=1)
+            else:
+                bounds = [(-half_width, half_width), (-half_width, half_width), (0., length)]
+                bounds[axis] = (bore, bore + depth) if sign > 0 else (-bore - depth, -bore)
+                pole = pv.Box(bounds=np.ravel(bounds))
+            poles.append(pole)
     mesh = poles[0]
     for pole in poles[1:]:
         mesh = mesh + pole
@@ -539,7 +543,7 @@ class OpalXSolenoidSource(OpalXElementSource):
         if self.args.simple_geometry:
             mesh = self._build_solid(length, semi_x, semi_y)
         else:
-            mesh = self._build_hollow(length, semi_x, semi_y)
+            mesh = self._build_hollow(length, semi_x, semi_y, self.element.get("inner_scale", 0.45))
         if mesh is None:
             return None
         mesh = place(mesh, self.element)
@@ -583,7 +587,7 @@ class OpalXMultipoleSource(OpalXElementSource):
         if length <= 0.0:
             return None
         if self.element.get('multipole_order') == 2:
-            mesh = build_quadrupole(length, semi_x, semi_y)
+            mesh = build_quadrupole(length, semi_x, semi_y, self.element.get("pole_depth"))
         else:
             mesh = cylinder(length, semi_x, semi_y, capped=self.args.capped)
         mesh = place(mesh, self.element)
@@ -604,7 +608,14 @@ class OpalXDriftSource(OpalXElementSource):
         length = self.element.get('length', 0.0)
         if length <= 0.0:
             return None
-        raw_x, raw_y = semi_x, semi_y
+        wall = self.element.get('wall_thickness')
+        if wall is not None:
+            if wall <= 0:
+                raise ValueError("Pipe wall thickness must be positive")
+            loop = rectangular_loop if self.element['transverse']['kind'] == 'rectangular' else elliptical_loop
+            sections = [loop(semi_x + wall, semi_y + wall), loop(semi_x, semi_y)[::-1]]
+            mesh = sweep_profile(np.array([[0., 0., 0.], [0., 0., length]]), sections, caps=False)
+            return self._add_metadata(place(mesh, self.element), clamped)
         if not self.args.no_clamp:
             cap_x, cap_y = beam_tube_semis(self.args, self.reference)
             raw_x, raw_y = semi_x, semi_y
@@ -663,6 +674,19 @@ class OpalXMonitorSource(OpalXElementSource):
         return self._add_metadata(mesh, clamped)
 
 
+class OpalXBoxSource(OpalXElementSource):
+    """Solid absorbing jaw with the dimensions supplied by the tracking element."""
+
+    def execute(self):
+        sx = self.element['transverse']['semi_x']
+        sy = self.element['transverse']['semi_y']
+        length = self.element['length']
+        if min(sx, sy, length) <= 0:
+            return None
+        mesh = pv.Box(bounds=(-sx, sx, -sy, sy, 0, length))
+        return self._add_metadata(place(mesh, self.element), False)
+
+
 class OpalXGenericSource(OpalXElementSource):
     """Fallback source for any unhandled element type."""
 
@@ -671,13 +695,15 @@ class OpalXGenericSource(OpalXElementSource):
         length = self.element.get('length', 0.0)
         if length <= 0.0:
             return None
-        mesh = cylinder(length, semi_x, semi_y, capped=self.args.capped)
+        mesh = cylinder(length, semi_x, semi_y, capped=self.args.capped,
+                        z0=self.element.get('start_z', 0.0))
         mesh = place(mesh, self.element)
         return self._add_metadata(mesh, clamped)
 
 
 # Map element type string to source class.
 SOURCE_REGISTRY = {
+    'BOX': OpalXBoxSource,
     'SOLENOID': OpalXSolenoidSource,
     'SBEND': OpalXBendSource,
     'RBEND': OpalXBendSource,
@@ -739,6 +765,7 @@ def main(argv=None):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument('json', help='path to <base>_ElementPositions.json written by opalx')
+    parser.add_argument('--style', type=Path, help='pipeline geometry.py defining display_elements(elements)')
     parser.add_argument('--out', help='output .vtm path (default: <json stem>.vtm)')
     parser.add_argument(
         '--clamp-scale',
@@ -786,6 +813,8 @@ def main(argv=None):
 
     with open(args.json) as fh:
         data = json.load(fh)
+    if args.style:
+        data['elements'] = runpy.run_path(str(args.style))['display_elements'](data['elements'])
     reference = data.get('reference_transverse')
     if reference is not None:
         reference = (reference['semi_x'], reference['semi_y'])
@@ -799,7 +828,7 @@ def main(argv=None):
     bores = [
         e['transverse']
         for e in data['elements']
-        if e.get('type') not in ('SOLENOID', 'DRIFT', 'COLLIMATOR')
+        if e.get('type') not in ('SOLENOID', 'DRIFT', 'COLLIMATOR', 'BOX', 'FIELDMAP')
         and isinstance(e.get('transverse'), dict)
         and 0.0 < e['transverse'].get('semi_x', 0.0) <= args.clamp_threshold
         and 0.0 < e['transverse'].get('semi_y', 0.0) <= args.clamp_threshold
@@ -827,7 +856,8 @@ def main(argv=None):
         if mesh is None:
             continue
         mesh.field_data['category_id'] = [np.uint8(CATEGORY_IDS[category])]
-        blocks[group][element['name']] = mesh
+        # A repeated lattice definition has a separate mesh at every placed occurrence.
+        blocks[group].append(mesh, name=element['name'])
 
     beamline = pv.MultiBlock()
     used = 0

@@ -39,6 +39,7 @@ struct ElementDescription {
     std::string name;
     std::string type;
     double length;
+    double startZ = 0.0;
     Vector_t<double, 3> position;
     matrix3x3_t rotation;
     bool hasTransverse;

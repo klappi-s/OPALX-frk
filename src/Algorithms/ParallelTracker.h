@@ -195,6 +195,7 @@ private:
     void visitFlaggedElmPtr(const FlaggedElmPtr&) override;
     std::unique_ptr<opalx::ElementSteering> steering_m;
     std::unique_ptr<opalx::ElementVizRegistry> elementVizRegistry_m;
+    std::string lossSession_m;
 #endif
 
     /** Step-size segments: s-stop, dt, and steps per segment. */
@@ -489,8 +490,9 @@ private:
      */
     bool hasEndOfLineReached(const BoundingBox& globalBoundingBox);
 
-    /// @brief Delete particles marked invalid by the central per-container mask.
-    size_t deleteInvalidParticles(bool activeOnly, Inform& m, const std::string& reason);
+    enum class Removal { BeamLoss, GlobalProcess };
+    /// Delete particles marked invalid by the central per-container mask.
+    size_t deleteInvalidParticles(Removal removal, Inform& m, const std::string& reason);
 
     /// @brief Force-activate containers whose emitting samplers have not yet finished.
     void activateEmittingContainers(double t);

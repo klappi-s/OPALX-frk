@@ -44,7 +44,9 @@ if(OPALX_ENABLE_CATALYST)
   if(OPALX_PVPYTHON_EXECUTABLE)
     add_test(NAME TestCatalystCameraLayout COMMAND "${OPALX_PVPYTHON_EXECUTABLE}"
              --force-offscreen-rendering "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/TestCameraLayout.py")
-    set_tests_properties(TestCatalystCameraLayout PROPERTIES LABELS "unit;catalyst"
+    add_test(NAME TestCatalystBrowserData COMMAND "${OPALX_PVPYTHON_EXECUTABLE}"
+             --force-offscreen-rendering "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/TestBrowserData.py")
+    set_tests_properties(TestCatalystCameraLayout TestCatalystBrowserData PROPERTIES LABELS "unit;catalyst"
                          ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" TIMEOUT 120)
   endif()
 endif()

@@ -1,0 +1,112 @@
+.op-shell {
+  --ink: #122e39; --accent: #086d68; --line: #c9d7db;
+  height:100dvh; display:flex; flex-direction:column; overflow:hidden;
+  background:#eef2f4; color:var(--ink); font:14px/1.4 system-ui,sans-serif;
+}
+.op-menubar,.op-tools,.op-menubar nav,.op-camera,.op-side-title {
+  display:flex; align-items:center;
+}
+.op-menubar {background:#172e39; color:#f7fafb; gap:20px; padding:0 16px; min-height:48px}
+.op-title {font-size:18px; letter-spacing:.01em; white-space:nowrap}
+.op-menubar nav {align-self:stretch; gap:3px}
+.op-menubar nav button {display:flex; align-items:center; gap:6px; padding:8px 11px; border-bottom:3px solid transparent}
+.op-menubar nav button:hover {background:#243f4a}
+.op-menubar nav button[aria-expanded=true] {color:white; background:#264650; border-bottom-color:#65dac2}
+.op-status {margin-left:auto; font-size:13px; white-space:nowrap}
+.op-tools {gap:8px; min-height:44px; padding:5px 14px; border-bottom:1px solid var(--line); flex-wrap:wrap}
+.op-tools .op-readout {margin-left:auto; font-size:13px; font-variant-numeric:tabular-nums}
+.op-camera {gap:2px; padding-left:8px; border-left:1px solid var(--line)}
+.op-directions button::after {display:inline-block; width:.85em; text-align:right; content:""}
+.op-directions button[data-side="1"]::after {content:"↑"}
+.op-directions button[data-side="-1"]::after {content:"↓"}
+.op-tools .op-fit {margin-inline:8px 3px}
+.op-workspace {position:relative; flex:1; min-height:0; display:flex; --tools-width:clamp(250px,23vw,325px)}
+.op-workspace.closed {--tools-width:0px}
+.op-side {flex:0 0 var(--tools-width); background:#f7f9fa; overflow:auto; padding:14px 16px 24px; border-right:1px solid var(--line)}
+.op-side-title {justify-content:space-between; margin:0 0 14px}
+.op-side h2 {font-size:17px; line-height:1.3; font-weight:650}
+.op-side-title button {font-size:20px; line-height:1; border:0; padding:3px 6px}
+.op-side fieldset {border:0; border-top:1px solid var(--line); padding:8px 0 14px; margin:0; min-width:0}
+.op-side legend {font-size:14px; font-weight:650; padding-right:8px; color:#285560}
+.op-side label {display:flex; justify-content:space-between; align-items:center; gap:8px; margin:5px 0}
+.op-shell label.op-check {display:inline-flex; justify-content:flex-start; align-items:center; gap:5px}
+.op-shell button,.op-shell select,.op-shell input {font:inherit}
+.op-side button,.op-tools button,.op-shell select,.op-side input[type=number] {
+  border:1px solid #aebfc5; border-radius:4px; background:white; color:var(--ink); padding:4px 8px
+}
+.op-side button {margin:3px 4px 3px 0}
+.op-shell select {appearance:auto; max-width:68%; min-width:0}
+.op-side input[type=number] {min-width:0; max-width:100%; width:100%}
+.op-side input[type=range] {width:52%}
+.op-shell input {accent-color:var(--accent)}
+.op-shell button:hover:enabled,.op-side summary:hover {color:var(--accent)}
+.op-menubar nav button:hover:enabled {color:white}
+.op-shell :focus-visible {outline:2px solid #169d88; outline-offset:2px}
+.op-tools button[aria-pressed=true],.op-tools button.op-play {background:var(--accent); border-color:var(--accent); color:white}
+.op-shell button:disabled,.op-shell fieldset:disabled {opacity:.5}
+.op-side summary {cursor:pointer; padding:5px 0}
+.op-limits {display:grid; grid-template-columns:1fr 1fr; gap:8px}
+.op-limits label {display:block}
+.op-side p {margin:6px 0}
+.op-side a {color:var(--accent); text-decoration:underline}
+.op-main,.op-panes,.op-stage {min-width:0; min-height:0}
+.op-main {flex:1; height:100%; overflow:hidden}
+.op-panes {display:flex; height:100%; gap:2px; background:#61747c}
+.op-stage {flex:1 1 0; position:relative; background:#101922; overflow:hidden}
+.op-stage[aria-current=true]::after {content:""; position:absolute; inset:0; z-index:1; pointer-events:none;
+  border:2px solid #65dac2; box-shadow:inset 0 0 0 1px #172e39}
+.op-right {position:relative; display:flex; flex-direction:column; flex:none; min-width:190px;
+  width:calc(100vw / 6); max-width:calc(100% - var(--tools-width) - 220px); border-left:1px solid var(--line); background:#f7f9fa}
+.op-right .op-side-title {margin:0; padding:12px 14px; border-bottom:1px solid var(--line)}
+.op-right h2 {font-size:17px}
+.op-right-section {display:flex; flex:1 1 0; min-height:0; flex-direction:column}
+.op-right.stacked .op-top-view {flex-grow:.72; border-top:1px solid var(--line)}
+.op-right.stacked.first .op-top-view {order:-1; border-top:0; border-bottom:1px solid var(--line)}
+.op-map-order {margin-left:auto}
+.op-map-body {display:flex; flex:1; min-height:0; flex-direction:column; padding:8px 12px; overflow:auto}
+.op-map-plot {flex:1; min-height:100px; position:relative; background:white; border:1px solid var(--line); border-radius:4px}
+.op-map-plot svg {position:absolute; inset:0; width:100%; height:100%; font:11px system-ui,sans-serif; fill:#364e59}
+.op-map-caption,.op-map-notice {margin:6px 0 0; font-size:13px; font-variant-numeric:tabular-nums}
+.op-side .op-particle-range {display:grid; justify-items:start; gap:3px; margin-top:10px; padding-bottom:4px}
+.op-map-legend {display:flex; flex-wrap:wrap; gap:3px 12px; margin:6px 0 0; padding:0; list-style:none; font-size:12px}
+.op-map-legend li {display:flex; align-items:center; gap:5px}
+.op-map-legend i {display:inline-block; width:12px; height:8px; border:1px solid #0003}
+.op-map-caption i {display:inline-block; border-radius:50%; width:9px; height:9px; background:#1169c2; margin-right:5px}
+.op-diag-scroll {min-height:0; overflow:auto; overscroll-behavior:contain; padding:12px 14px}
+.op-diag-options,.op-observables {display:flex; flex-wrap:wrap; gap:6px 12px; margin:10px 0}
+.op-diag-options label {display:flex; gap:6px; align-items:center}
+.op-diag-options select {max-width:100%}
+.op-observables {border:0; padding:0}
+.op-observables legend {margin-bottom:5px; font-weight:600}
+.op-charts {display:grid; grid-template-columns:repeat(var(--columns),minmax(150px,1fr)); gap:8px}
+.op-charts canvas {display:block; background:white; border:1px solid var(--line); border-radius:4px}
+.op-splitter {position:absolute; left:-5px; top:0; bottom:0; width:10px; z-index:1;
+  cursor:col-resize; touch-action:none; user-select:none}
+.op-splitter:hover,.op-splitter:focus-visible,.op-splitter:active {background:#169d8855}
+@media(max-width:800px) {
+  .op-menubar {flex-wrap:wrap; gap:0 12px; padding:4px 8px 0}
+  .op-menubar nav {order:3; width:100%; overflow-x:auto}
+  .op-menubar nav button {padding:6px; white-space:nowrap; font-size:13px}
+  .op-tools {gap:4px; padding:5px}
+  .op-right {position:absolute; inset:0 0 0 auto; z-index:4; width:clamp(190px, 35vw, 280px); min-width:min(190px,90vw);
+    max-width:94vw; box-shadow:-3px 0 8px #122e3929}
+  .op-side {position:absolute; inset:0 auto 0 0; z-index:3; width:min(280px,84vw); box-shadow:3px 0 8px #122e3929}
+}
+
+.op-side label:has(select) {display:grid; grid-template-columns:minmax(62px,.8fr) minmax(0,1.3fr)}
+.op-side label:has(select) select {width:100%; max-width:100%}
+.op-side label:has(select[aria-label="Field"]) {display:block}
+.op-side select[aria-label="Field"] {margin-top:3px}
+.op-side-title button {padding:2px 7px}
+
+.op-beam-tabs {display:flex; margin-bottom:12px; gap:3px}
+.op-beam-tabs button {flex:1; margin:0; white-space:nowrap; padding:5px 3px}
+.op-beam-tabs button[aria-pressed=true] {color:white; background:var(--accent); border-color:var(--accent)}
+.op-beam-item {padding:8px 0; border-bottom:1px solid var(--line)}
+.op-beam-heading {display:flex; align-items:baseline; justify-content:space-between; gap:6px; overflow-wrap:anywhere}
+.op-beam-heading small {font-size:11px; color:#49616b}
+.op-side .op-beam-opacity {display:grid; grid-template-columns:4em minmax(50px,1fr) 4ch}
+.op-beam-opacity input[type=range] {width:100%; min-width:0}
+.op-beam-opacity span:last-child {text-align:right; font-variant-numeric:tabular-nums}
+.op-beam-colour input {width:50px; height:22px; cursor:pointer}
+.op-beam-reset button {font-size:12px; padding:2px 5px}

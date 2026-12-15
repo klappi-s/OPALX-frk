@@ -1,4 +1,5 @@
 #include "Structure/MeshGenerator.h"
+#include "AbsBeamline/Box.h"
 #include "AbsBeamline/ElementTypeTable.h"
 #include "AbsBeamline/FieldmapElement.h"
 #include "AbsBeamline/Multipole.h"
@@ -297,6 +298,9 @@ void MeshGenerator::describe(const ElementBase& element) {
     desc.name           = element.getName();
     desc.type           = opalx::viz::machineName(element.getType());
     desc.length         = element.getGeometry().getElementLength();
+    if (element.getType() == ElementType::FIELDMAP) {
+        desc.startZ = element.getGeometry().getStartZ();
+    }
     desc.hasTransverse  = false;
     desc.transverseKind = "";
     desc.semiX          = 0.0;
@@ -309,7 +313,12 @@ void MeshGenerator::describe(const ElementBase& element) {
     desc.position                     = trafo.transformTo(Vector_t<double, 3>(0.0));
     desc.rotation                     = trafo.getRotationMatrix();
 
-    if (element.getType() == ElementType::SOLENOID) {
+    if (const auto* box = dynamic_cast<const Box*>(&element)) {
+        desc.hasTransverse  = true;
+        desc.transverseKind = "rectangular";
+        desc.semiX          = box->getHalfWidth();
+        desc.semiY          = box->getHalfHeight();
+    } else if (element.getType() == ElementType::SOLENOID) {
         // Solenoids draw their support envelope, not their bore aperture.
         double minor = 0.0;
         double major = 0.0;
@@ -393,6 +402,9 @@ bool MeshGenerator::writeDescriptions(const std::string& fname) const {
             << desc.rotation(1, 1) << ", " << desc.rotation(1, 2) << "], [" << desc.rotation(2, 0)
             << ", " << desc.rotation(2, 1) << ", " << desc.rotation(2, 2) << "]],\n";
 
+        if (desc.startZ != 0.0) {
+            out << "      \"start_z\": " << desc.startZ << ",\n";
+        }
         if (desc.hasTransverse) {
             out << "      \"transverse\": {\"kind\": \"" << jsonEscape(desc.transverseKind)
                 << "\", \"semi_x\": " << desc.semiX << ", \"semi_y\": " << desc.semiY << "},\n";

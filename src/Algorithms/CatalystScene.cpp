@@ -5,13 +5,25 @@
 #include "Utilities/OpalException.h"
 #include "Utilities/Util.h"
 
+#include "PartBunch/PartBunch.h"
+#include "Physics/Units.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <format>
+#include <iomanip>
 #include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <thread>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string_view>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 extern char** environ;
 
@@ -26,12 +38,11 @@ namespace {
     }
 
     // Use argv so paths containing spaces and shell metacharacters remain literal paths.
-    void runPython(std::vector<std::string> arguments, const std::string& operation) {
+    pid_t spawnPython(std::vector<std::string> arguments, const std::string& operation) {
         std::vector<char*> argv;
         for (auto& arg : arguments) argv.push_back(arg.data());
         argv.push_back(nullptr);
         pid_t pid;
-        int status = 0;
         // The embedded ParaView runtime may preload its own libpython. These helpers
         // use the interpreter on PATH, which can have a different Python ABI.
         std::vector<char*> env;
@@ -41,6 +52,12 @@ namespace {
         env.push_back(nullptr);
         const int error = posix_spawnp(&pid, argv.front(), nullptr, nullptr, argv.data(), env.data());
         if (error) throw std::runtime_error("Cannot launch python3 for " + operation + ".");
+        return pid;
+    }
+
+    void runPython(std::vector<std::string> arguments, const std::string& operation) {
+        auto pid = spawnPython(arguments, operation);
+        int status = 0;
         while (waitpid(pid, &status, 0) < 0) {
             if (errno != EINTR) throw std::runtime_error("Cannot wait for " + operation + ".");
         }
@@ -49,8 +66,8 @@ namespace {
                                      + ". See the Python diagnostic above.");
     }
 
-    // All ranks resolve the run resources before rank zero starts a GUI.
-    std::string createDesktopSession(const fs::path& outputDirectory) {
+    // All ranks resolve the run resources before rank zero starts a Live client or service.
+    std::string createLiveSession(const fs::path& outputDirectory) {
         std::string directory;
         std::string error;
         if (ippl::Comm->rank() == 0) {
@@ -88,20 +105,148 @@ void opalx::checkCatalystSetup(std::string message) {
     throw OpalException("CATALYST", message);
 }
 
+opalx::CatalystService::~CatalystService() {
+    if (pid_m > 0) {
+        kill(pid_m, SIGTERM);
+        while (waitpid(pid_m, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+}
 
-void opalx::startCatalystDesktop(const std::string& directory, bool steering) {
+void opalx::CatalystService::start(const std::string& directory, bool steering) {
     if (directory.empty()) return;
     std::string error;
     if (ippl::Comm->rank() == 0) {
         try {
-            std::vector<std::string> arguments{"python3", (resourceDirectory() / "start_desktop.py").string(), directory};
+            const auto& settings = OpalCatalyst::settings();
+            const auto mode = settings.liveMode();
+            const bool desktop = mode == "DESKTOP";
+            std::vector<std::string> arguments{"python3",
+                (resourceDirectory() / (desktop ? "start_desktop.py" : "host_service.py")).string(), directory};
+            if (!desktop) {
+                arguments.insert(arguments.end(), {mode, std::to_string(settings.servicePort),
+                    std::to_string(settings.waitForClient), std::to_string(getpid())});
+            }
             if (steering) arguments.push_back((fs::path(directory).parent_path() / "catalyst_proxy.xml").string());
-            runPython(std::move(arguments), "ParaView desktop startup");
+            if (desktop) {
+                runPython(std::move(arguments), "ParaView desktop startup");
+            } else {
+                pid_m = spawnPython(std::move(arguments), "hosted Catalyst service");
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60)
+                                    + std::chrono::seconds(settings.waitForClient);
+                while (!fs::exists(fs::path(directory) / "ready")) {
+                    if (waitpid(pid_m, nullptr, WNOHANG) == pid_m) {
+                        pid_m = -1;
+                        std::ifstream details(fs::path(directory) / "startup-error");
+                        std::string reason;
+                        std::getline(details, reason);
+                        throw std::runtime_error(mode + " startup failed. "
+                                                 + (reason.empty() ? "" : reason + " ")
+                                                 + "See " + directory + "/service.log");
+                    }
+                    if (std::chrono::steady_clock::now() >= deadline)
+                        throw std::runtime_error(mode + " startup timed out. See " + directory + "/service.log");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+            }
         } catch (const std::exception& e) {
             error = e.what();
         }
     }
     checkCatalystSetup(error);
+}
+
+void opalx::recordCatalystLosses(const std::string& session, unsigned long long step,
+                                 size_t bunch, ParticleContainer_t& particles) {
+    const auto invalid = particles.InvalidMask.getView();
+    const auto count = particles.getLocalNum();
+    size_type lost = 0;
+    Kokkos::parallel_reduce("Catalyst::countLosses", count,
+        KOKKOS_LAMBDA(size_type i, size_type& sum) { sum += invalid(i) ? 1 : 0; }, lost);
+    std::string error;
+    if (lost) {
+        struct Loss {
+            ippl::Vector<double, 3> position;
+            std::int64_t id;
+        };
+        const auto positions = particles.R.getView();
+        const auto ids = particles.ID.getView();
+        Kokkos::View<Loss*> events("Catalyst::losses", lost);
+        Kokkos::parallel_scan("Catalyst::packLosses", count,
+            KOKKOS_LAMBDA(size_type i, size_type& offset, bool final) {
+                if (invalid(i)) {
+                    if (final) {
+                        events(offset).position = positions(i);
+                        events(offset).id = ids(i);
+                    }
+                    ++offset;
+                }
+            });
+        Kokkos::fence("Catalyst::packLosses");
+        const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), events);
+        const auto path = fs::path(session)
+                        / std::format("losses-{}-{}.csv", bunch, ippl::Comm->rank());
+        std::ofstream out(path, std::ios::app);
+        if (out.tellp() == 0) out << "step,id,x,y,z\n";
+        out << std::setprecision(17);
+        for (size_type i = 0; i < lost; ++i) {
+            const auto lab = particles.getToLabTrafo().transformTo(host(i).position);
+            out << step << ',' << host(i).id << ',' << lab[0] << ',' << lab[1] << ',' << lab[2] << '\n';
+        }
+        out.close();
+        if (!out) error = "Cannot write particle losses to " + path.string();
+    }
+    checkCatalystSetup(error);
+}
+
+void opalx::CatalystDiagnostics::open(const std::string& session) {
+    const auto& columns = OpalCatalyst::settings().diagnostics;
+    if (columns.empty()) return;
+    std::string error;
+    if (ippl::Comm->rank() == 0) {
+        stream_m.open(fs::path(session) / "diagnostics.csv");
+        if (!stream_m) error = "Cannot open browser diagnostics in " + session;
+        stream_m << "step,bunch,t,s";
+        for (auto i : columns) stream_m << ',' << OpalCatalyst::DIAGNOSTIC_NAMES[i];
+        stream_m << '\n' << std::setprecision(17);
+        stream_m.flush();
+    }
+    checkCatalystSetup(error);
+    enabled_m = true;
+    writeCharge_m = std::ranges::any_of(columns, [](auto i) {
+        return OpalCatalyst::DIAGNOSTIC_NAMES[i] == "charge";
+    });
+}
+
+void opalx::CatalystDiagnostics::sample(const PartBunch_t& bunch, unsigned long long step) {
+    if (!enabled_m) return;
+    const auto& settings = OpalCatalyst::settings();
+    if (step % settings.diagnosticsEvery != 0) return;
+    // dumpStats already updated the global moments for each nonempty container at this endpoint.
+    const bool writer = ippl::Comm->rank() == 0;
+    if (!writer && !writeCharge_m) return;
+    const auto& containers = bunch.getParticleContainers();
+    for (size_t i = 0; i < containers.size(); ++i) {
+        const auto& pc = containers[i];
+        if (!pc) continue;
+        const auto n = pc->getTotalNum();
+        // Per-particle charges may differ. Their sum is collective even on ranks with no local particles.
+        const double charge = n && writeCharge_m ? pc->sumParticleCharges() : 0.0;
+        if (!writer) continue;
+        const auto rms = n ? pc->getRmsR() : Vector_t<double, 3>(0.0);
+        const auto mean = n ? pc->getMeanR() : Vector_t<double, 3>(0.0);
+        const auto emittance = n ? pc->getNormEmit() : Vector_t<double, 3>(0.0);
+        const std::array values{n ? pc->getMeanKineticEnergy() : 0.0,
+                                n ? pc->getStdKineticEnergy() : 0.0,
+                                emittance[0], rms[0], emittance[1], rms[1], emittance[2], rms[2],
+                                charge, double(n), mean[0], mean[1]};
+        static_assert(values.size() == OpalCatalyst::DIAGNOSTIC_NAMES.size());
+        stream_m << step << ',' << i << ',' << bunch.getT() * Units::s2ns << ',' << pc->get_sPos();
+        for (auto column : settings.diagnostics) stream_m << ',' << values[column];
+        stream_m << '\n';
+    }
+    if (!writer) return;
+    stream_m.flush();
+    if (!stream_m) *ippl::Info << "Cannot write browser diagnostics. Tracking continues." << endl;
 }
 
 opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten, bool hasSelfField) {
@@ -146,8 +291,13 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
                 if (!geometryDescriptionWritten)
                     throw std::runtime_error("The current run did not write " + description.string());
                 fs::create_directories(pipeline.outputDirectory);
-                runPython({"python3", (resources / "prepare_geometry.py").string(),
-                           "--from-json", description.string(), geometry.string()}, "Geometry preparation");
+                std::vector<std::string> args{"python3", (resources / "prepare_geometry.py").string(),
+                                              "--from-json", description.string()};
+                if (fs::is_regular_file(folder / "geometry.py")) {
+                    args.insert(args.end(), {"--style", (folder / "geometry.py").string()});
+                }
+                args.push_back(geometry.string());
+                runPython(std::move(args), "Geometry preparation");
             } else if (custom) {
                 runPython({"python3", (resources / "prepare_geometry.py").string(), geometry.string()},
                           "Geometry validation");
@@ -164,9 +314,9 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
         opalx::checkCatalystSetup(fs::is_regular_file(geometry, ec) ? "" : "Cannot read geometry: " + geometry.string());
         scene.pipeline.arguments.insert(scene.pipeline.arguments.end(), {"--geometry", geometry.string()});
     }
-    if (settings.paraviewAutostart) {
-        scene.desktopSession = createDesktopSession(scene.pipeline.outputDirectory);
-        scene.pipeline.arguments.insert(scene.pipeline.arguments.end(), {"--desktop-session", scene.desktopSession});
+    if (settings.liveMode() != "MANUAL") {
+        scene.liveSession = createLiveSession(scene.pipeline.outputDirectory);
+        scene.pipeline.arguments.insert(scene.pipeline.arguments.end(), {"--desktop-session", scene.liveSession});
     }
     return scene;
 }
