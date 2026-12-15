@@ -4,6 +4,8 @@
 #include "Stream/InSitu/CatalystAdaptor.h"
 #include <sys/types.h>
 #include <fstream>
+#include <span>
+#include "Moments/BeamMoments.h"
 #include "PartBunch/PartBunchFwd.h"
 
 namespace opalx {
@@ -20,6 +22,9 @@ namespace opalx {
         pid_t pid_m = -1;
     };
 
+    /// Publish the physical attributes and IDs, excluding probe histories and migration scratch.
+    ippl::ParticleAttributeSelection catalystParticleAttributes(const ParticleContainer_t& particles);
+
     /// Append marked particles in laboratory coordinates before tracking compacts their arrays.
     void recordCatalystLosses(const std::string& session, unsigned long long step,
                               size_t bunch, ParticleContainer_t& particles);
@@ -27,7 +32,9 @@ namespace opalx {
     class CatalystDiagnostics {
     public:
         void open(const std::string& session);
-        void sample(const PartBunch_t& bunch, unsigned long long step);
+        [[nodiscard]] bool due(unsigned long long step) const;
+        void sample(const PartBunch_t& bunch, unsigned long long step,
+                    std::span<const moments::BeamMoments> samples);
     private:
         bool enabled_m = false;
         bool writeCharge_m = false;

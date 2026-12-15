@@ -19,6 +19,7 @@
 #include "BeamlineVisitor.h"
 #include "MultipoleTCurvedConstRadius.h"
 #include "MultipoleTStraight.h"
+#include "Utilities/FieldEvaluationTime.h"
 
 #include "BeamlineGeometry/Geometry.h"
 #include "PartBunch/PartBunch.h"
@@ -52,10 +53,21 @@ double MultipoleT::getScaling(const double t) const {
 }
 
 void MultipoleT::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
+    applyAtTime(pc, {RefPartBunch_m->getT()});
+}
+
+void MultipoleT::applyAtTime(
+        const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime& time) {
     validateConfiguration();
+    const auto scaling = scalingTD_m ? opalx::sampleFieldTimes(
+                                               *pc, time,
+                                               [this](double t) {
+                                                   return getScaling(t);
+                                               })
+                                     : opalx::FieldTimeSamples<double>{1.0, {}};
     implementation_->getField(
-            pc->R.getView(), pc->E.getView(), pc->B.getView(), getScaling(RefPartBunch_m->getT()),
-            pc->getLocalNum());
+            pc->R.getView(), pc->E.getView(), pc->B.getView(), scaling, pc->getLocalNum());
+    if (scaling.values.data()) Kokkos::fence();
 }
 
 void MultipoleT::apply(
@@ -185,6 +197,11 @@ bool MultipoleT::isInside(const Vector_t<double, 3>& r) const {
 }
 
 size_t MultipoleT::markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc) {
+    return markOutsideAperture(pc, nullptr);
+}
+
+size_t MultipoleT::markOutsideAperture(
+        const std::shared_ptr<ParticleContainer_t>& pc, const CoordinateSystemTrafo* toLocal) {
     if (!pc || !getFlagDeleteOnTransverseExit()) {
         return 0;
     }
@@ -200,17 +217,28 @@ size_t MultipoleT::markOutsideAperture(const std::shared_ptr<ParticleContainer_t
     const double curvature  = getGeometry().getCurvature();
     const double bodyLength = getGeometry().getElementLength();
 
-    auto Rview   = pc->R.getView();
-    auto invalid = pc->InvalidMask.getView();
+    // Capture values, never the host transform pointer, in the device kernel.
+    const CoordinateSystemTrafo identity;
+    const auto& frame    = toLocal ? *toLocal : identity;
+    const bool transform = toLocal != nullptr;
+    const auto origin    = frame.getOrigin();
+    const auto rotation  = frame.getRotationMatrix();
+    auto Rview           = pc->R.getView();
+    auto invalid         = pc->InvalidMask.getView();
 
     size_t localMarked = 0;
     Kokkos::parallel_reduce(
             "MultipoleT::markOutsideAperture", nLocal,
             KOKKOS_LAMBDA(const size_t i, size_t& count) {
+                Vector_t<double, 3> position = Rview(i);
+                if (transform) {
+                    const Vector_t<double, 3> delta = position - origin;
+                    position                        = prod_vector(rotation, delta);
+                }
                 // The aperture belongs to the body, so the window is the geometric body
                 // [0, L) in arc coordinates, not the wider field extent used by isInside().
                 const Vector_t<double, 3> arc =
-                        GeometryHelper::toBendArcCoords(Rview(i), curvature, bodyLength);
+                        GeometryHelper::toBendArcCoords(position, curvature, bodyLength);
 
                 const bool inZ = arc(2) >= 0.0 && arc(2) < bodyLength;
                 const bool hit =

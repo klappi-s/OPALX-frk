@@ -198,6 +198,19 @@ void opalx::recordCatalystLosses(const std::string& session, unsigned long long 
     checkCatalystSetup(error);
 }
 
+ippl::ParticleAttributeSelection opalx::catalystParticleAttributes(
+        const ParticleContainer_t& particles) {
+    // IPPL also migrates each probe's private history. These share a default name and
+    // contain non-numeric records, so only request the public OPALX arrays.
+    std::vector<std::string> names{"dt", "Phi", "Bin", "P", "E", "B", "InvalidMask"};
+    if (particles.getQMStorageMode() == ParticleContainer_t::QMStorageMode::Attributes)
+        names.insert(names.end(), {"Q", "M"});
+    if (particles.hasSpin()) names.emplace_back("Pol");
+    auto selection = ippl::ParticleAttributeSelection::minimal(std::move(names));
+    selection.withParticleIds().withRankIds();
+    return selection;
+}
+
 void opalx::CatalystDiagnostics::open(const std::string& session) {
     const auto& columns = OpalCatalyst::settings().diagnostics;
     if (columns.empty()) return;
@@ -217,11 +230,15 @@ void opalx::CatalystDiagnostics::open(const std::string& session) {
     });
 }
 
-void opalx::CatalystDiagnostics::sample(const PartBunch_t& bunch, unsigned long long step) {
-    if (!enabled_m) return;
+bool opalx::CatalystDiagnostics::due(unsigned long long step) const {
+    return enabled_m && step % OpalCatalyst::settings().diagnosticsEvery == 0;
+}
+
+void opalx::CatalystDiagnostics::sample(
+        const PartBunch_t& bunch, unsigned long long step,
+        std::span<const moments::BeamMoments> samples) {
+    if (!due(step)) return;
     const auto& settings = OpalCatalyst::settings();
-    if (step % settings.diagnosticsEvery != 0) return;
-    // dumpStats already updated the global moments for each nonempty container at this endpoint.
     const bool writer = ippl::Comm->rank() == 0;
     if (!writer && !writeCharge_m) return;
     const auto& containers = bunch.getParticleContainers();
@@ -232,11 +249,12 @@ void opalx::CatalystDiagnostics::sample(const PartBunch_t& bunch, unsigned long 
         // Per-particle charges may differ. Their sum is collective even on ranks with no local particles.
         const double charge = n && writeCharge_m ? pc->sumParticleCharges() : 0.0;
         if (!writer) continue;
-        const auto rms = n ? pc->getRmsR() : Vector_t<double, 3>(0.0);
-        const auto mean = n ? pc->getMeanR() : Vector_t<double, 3>(0.0);
-        const auto emittance = n ? pc->getNormEmit() : Vector_t<double, 3>(0.0);
-        const std::array values{n ? pc->getMeanKineticEnergy() : 0.0,
-                                n ? pc->getStdKineticEnergy() : 0.0,
+        const auto& sample = samples[i];
+        const auto rms = n ? sample.rmsR() : Vector_t<double, 3>(0.0);
+        const auto mean = n ? sample.meanR() : Vector_t<double, 3>(0.0);
+        const auto emittance = n ? sample.normalizedEmittance() : Vector_t<double, 3>(0.0);
+        const std::array values{n ? sample.meanKineticEnergy() : 0.0,
+                                n ? sample.stdKineticEnergy() : 0.0,
                                 emittance[0], rms[0], emittance[1], rms[1], emittance[2], rms[2],
                                 charge, double(n), mean[0], mean[1]};
         static_assert(values.size() == OpalCatalyst::DIAGNOSTIC_NAMES.size());

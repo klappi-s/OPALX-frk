@@ -23,6 +23,10 @@
 #define OPALX_ParallelTracker_HH
 
 #include <optional>
+
+namespace tracking_timing {
+    class Region;
+}
 #include "Algorithms/BorisStepControl.h"
 #include "Algorithms/ClosedOrbitInitialState.h"
 #include "Algorithms/DeviceExternalField.h"
@@ -30,9 +34,11 @@
 #include "Algorithms/StepSizeConfig.h"
 #include "Algorithms/Tracker.h"
 #include "Steppers/BorisPusher.h"
+#include "Steppers/CollectiveRK4.h"
 #include "Steppers/SpinTBMTPusher.h"
 #include "Structure/DataSink.h"
 
+#include "Moments/BeamMoments.h"
 #include "SpaceCharge/SpaceChargeConfig.h"
 #include "SpaceCharge/SpaceChargeSolveContext.h"
 
@@ -57,6 +63,7 @@
 #include "AbsBeamline/Monitor.h"
 #include "AbsBeamline/Multipole.h"
 #include "AbsBeamline/MultipoleT.h"
+#include "AbsBeamline/Probe.h"
 #include "AbsBeamline/RBend.h"
 #include "AbsBeamline/RFCavity.h"
 #include "AbsBeamline/SBend.h"
@@ -64,6 +71,7 @@
 #include "AbsBeamline/Solenoid.h"
 #include "AbsBeamline/TravelingWave.h"
 #include "AbsBeamline/VariableRFCavity.h"
+#include "Algorithms/CyclotronProbeRecorder.h"
 #include "Beamlines/Beamline.h"
 #include "Distribution/SamplingBase.hpp"
 #include "Elements/OpalBeamline.h"
@@ -81,7 +89,7 @@ namespace opalx::spacecharge {
 }  // namespace opalx::spacecharge
 
 #ifdef IPPL_ENABLE_CATALYST
-namespace opalx { class ElementVizRegistry; class ElementSteering; }
+namespace opalx { class ElementVizRegistry; class ElementSteering; class CatalystDiagnostics; }
 #endif
 
 /**
@@ -101,6 +109,12 @@ public:
 
     /// Place the generated bunch in the solved orbit frame, preserving local spread.
     void setInitialOrbit(const ClosedOrbitInitialState& state) { initialOrbit_m = state; }
+
+    /// Reference momentum [beta*gamma] per container from BEAM for a file distribution;
+    /// an empty entry uses the bunch mean.
+    void setBeamReferenceMomenta(std::vector<std::optional<Vector_t<double, 3>>> momenta) {
+        beamReferenceMomenta_m = std::move(momenta);
+    }
 
     /// Select a separate serial two-ray spectral diagnostic instead of bunch tracking.
     void setSpectralTunes(std::vector<double> initial, SpectralTunes::Settings settings) {
@@ -138,18 +152,47 @@ public:
         itsOpalBeamline_m.visit(sector, *this, *itsBunch_m);
     }
 
+    /// Register global diagnostics separately from field/placement elements.
+    void visitProbe(const Probe& probe) override {
+        probeConfigs_m.push_back(CyclotronProbeRecorder::configuration(probe));
+    }
+
 private:
+    std::vector<CyclotronProbeRecorder::Config> probeConfigs_m;
     friend class TrackRun;
+    struct SpaceChargeEmissionProgress {
+        bool active     = false;
+        double fraction = 1.0;
+    };
+    bool collectiveRK4_m = false;
+    collective_rk4::Stepper rk4Stepper_m;
+    /// Prepared field elements to test against the global bunch bounds at each RK4 stage.
+    std::vector<std::shared_ptr<ElementBase>> rk4StageElements_m;
+    void advanceCollectiveRK4(
+            const std::vector<std::shared_ptr<OrbitThreader>>& oths,
+            tracking_timing::Region& phaseProfile);
+    void applySourcePlaneLoss();
     bool bareTracking_m =
             false;  ///< NONE backend; diagnostic eligibility is independent of retries.
     bool allowBoundaryControl_m =
-            true;  ///< Restrict retries to bare, undiagnosed Cartesian solves.
+            true;  ///< Restrict retries to repeatable NONE or analytic KV solves.
     std::optional<ClosedOrbitInitialState> initialOrbit_m;
+    /// Per-container reference momentum [beta*gamma] set on BEAM; empty uses the bunch mean.
+    std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta_m;
     std::vector<double> tuneInitial_m;
     SpectralTunes::Settings tuneSettings_m;
     bool hasCyclotronGaps();
-    /** Host-only event integration for the initial one-proton RF milestone.
-     * R/P are in the tracking frame, t/dt in seconds. Splits Boris steps at
+    std::optional<device_external::CyclotronLattice> cyclotronBunchLattice_m;
+    /// Fixed-size first-failure payload, allocated once when device RF transport is prepared.
+    Kokkos::View<rf_event::ParticleFailure> cyclotronFailure_m;
+    /// Validate fixed bunch requirements once; leave physical stepping order unchanged.
+    void prepareCyclotronTransport();
+    /// Upload immutable magnetic/gap descriptors only for the device path.
+    void prepareCyclotronBunchLattice();
+    bool usesHostCyclotronTransport() const;
+    void advanceCyclotronParticle();
+    /** Host-only event integration for the reference and a bare single proton.
+     * R/P are in the laboratory frame, t/dt in seconds. Splits Boris steps at
      * directed gap-plane roots and applies full kicks in time order. Field
      * queries use spatial support, not the threader's nominal closed orbit.
      * Assumes distinct gap planes and a single unpolarized median-plane proton.
@@ -160,10 +203,16 @@ private:
      * On target completion the outgoing state is immediately after that complete
      * kick; the remainder magnetic drift is deliberately omitted. With report=true
      * the reference marks energyTargetReached_m and emits the terminal diagnostic.
+     * Physical particles (report=false) finish the entire supplied duration even
+     * if their own energy exceeds the reference target at an earlier gap.
+     * terminalEndpoint applies the shared roundoff-inclusive final endpoint policy
+     * to physical particles after that reference stop, never to reference trials.
+     * frameSteps counts accepted frame updates including this step; it budgets
+     * accumulated coordinate arithmetic in the terminal-only rf_event allowance.
      */
     double advanceCyclotronGaps(
             Vector_t<double, 3>& r, Vector_t<double, 3>& p, double t, double dt, double mass,
-            bool report);
+            bool report, bool terminalEndpoint = false, unsigned long long frameSteps = 1);
     double kineticEnergyStop_m = 0;      ///< Optional reference kinetic-energy target [eV].
     bool energyTargetReached_m = false;  ///< Latched only by the reference's complete kick.
     /// Energy-mode reference is precomputed so the final bunch clock uses its substep.
@@ -175,6 +224,7 @@ private:
     bool spatialRing_m =
             false;  ///< Select analytic ring fields by physical position, independent of retries.
     bool boundaryControlled_m = false;
+    bool hasMonitors_m = false;  ///< Prepared MONITOR presence; passive PROBEs are independent.
     /// Internal subset experiment; one selects every particle (ordinary default).
     unsigned long long boundaryControlStride_m = 1;
     double boundaryStepDt_m                    = 0;  ///< Accepted/trial collective substep cap [s].
@@ -185,6 +235,7 @@ private:
     opalx::spacecharge::SpaceChargeSolver*
             spaceChargeSolver_m;  ///< Borrowed run-lifetime space-charge solver.
     opalx::spacecharge::DirichletPlaneConfig dirichletPlane_m;
+    bool axisymmetricSpaceCharge_m = false;
     std::vector<std::uint8_t> spaceChargeContainerActivity_m;
     OpalBeamline itsOpalBeamline_m;  ///< Cloned field elements and coordinate transforms.
     bool globalEOL_m;                ///< End-of-line flag (e.g. orbit threader out of bounds).
@@ -195,6 +246,7 @@ private:
     void visitFlaggedElmPtr(const FlaggedElmPtr&) override;
     std::unique_ptr<opalx::ElementSteering> steering_m;
     std::unique_ptr<opalx::ElementVizRegistry> elementVizRegistry_m;
+    std::unique_ptr<opalx::CatalystDiagnostics> browserDiagnostics_m;
     std::string lossSession_m;
 #endif
 
@@ -364,12 +416,20 @@ public:
 
     /** @brief Build the current tracker-frame context and dispatch the configured space-charge
      * solve. */
-    void computeSpaceChargeFields();
+    void computeSpaceChargeFields(
+            bool birthsIncluded                                            = false,
+            std::optional<SpaceChargeEmissionProgress> progressBeforeBirth = std::nullopt);
 
     /// @brief Apply external fields from elements intersecting each active container.
     /// @param oths Per-container orbit threaders (one per distinct species; same-species
     ///             containers share one) used for element queries.
-    void computeExternalFields(const std::vector<std::shared_ptr<OrbitThreader>>& oths);
+    /// @param recordMonitors Enable spatial monitor sampling on the designated stage.
+    /// @param stageTime RK4 stage timing. Select fields by spatial overlap with the stage's
+    ///                  bunch bounds in the element field frame. The path index supplies
+    ///                  monitor and end-of-line information.
+    void computeExternalFields(
+            const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors = true,
+            const opalx::FieldEvaluationTime* stageTime = nullptr);
 
     /// @brief Call func for each element intersecting each active container, with the
     ///        container transformed into the element-local frame.
@@ -405,7 +465,12 @@ public:
             const std::function<
                     void(const std::shared_ptr<ElementBase>&,
                          const std::shared_ptr<ParticleContainer_t>&)>& func,
-            bool spatialCandidates);
+            bool spatialCandidates,
+            const std::function<void(
+                    const std::shared_ptr<ElementBase>&,
+                    const std::shared_ptr<ParticleContainer_t>&, const CoordinateSystemTrafo&)>&
+                    apertureFunc  = {},
+            bool frameAwareFields = false, const opalx::FieldEvaluationTime* stageTime = nullptr);
 
     /// @brief Mark particles outside the transverse aperture of each nearby element.
     /// @param oths Per-container orbit threaders used for element queries.
@@ -415,7 +480,7 @@ public:
     /// @brief Emit macroparticles from configured samplers per container.
     /// @param t  Bunch time (s).
     /// @param dt Global time step (s).
-    void emitFromEmissionSources(double t, double dt);
+    void emitFromEmissionSources(double t, double dt, bool atBirth = false);
 
     /// @brief Mark particles moving backward behind an active source/cathode plane.
     size_t markBackwardParticlesAtSourcePlane();
@@ -433,14 +498,10 @@ public:
     void setTime();
 
 private:
-    struct SpaceChargeEmissionProgress {
-        bool active     = false;
-        double fraction = 1.0;
-    };
-
     /// @brief Build stable native particle and field identities once.
     void initializeSpaceChargeContainerActivity();
 
+    /// @brief Solve-frame transforms from the primary container's mean momentum. Collective.
     [[nodiscard]] opalx::spacecharge::CoordinateFrameTransforms makeSpaceChargeFrameTransforms()
             const;
     [[nodiscard]] SpaceChargeEmissionProgress spaceChargeEmissionProgress() const;
@@ -467,16 +528,39 @@ private:
      * @param step     Step index (reserved for diagnostics; may be unused in body).
      * @param psDump   If true, write phase-space snapshot when applicable.
      * @param statDump If true, write statistics (e.g. SDDS).
+     * @param computed Moments already computed at this particle state, reused where they hold
+     *        the groups the outputs read.
      */
-    void writePhaseSpace(const long long step, bool psDump, bool statDump);
+    void writePhaseSpace(
+            const long long step, bool psDump, bool statDump,
+            std::span<const opalx::moments::BeamMoments> computed = {});
 
     /**
      * @brief Log per-container stats and trigger dumps according to dump flags.
      * @param step     Current integration step index.
      * @param psDump   Forwarded to writePhaseSpace when logging occurs.
      * @param statDump Forwarded to writePhaseSpace when logging occurs.
+     * @param computed See writePhaseSpace().
      */
-    void dumpStats(long long step, bool psDump, bool statDump);
+    void dumpStats(
+            long long step, bool psDump, bool statDump,
+            std::span<const opalx::moments::BeamMoments> computed = {});
+
+    /// @brief Whether this step prints the per-container step line (STEPINFOFREQ).
+    [[nodiscard]] bool stepLogDue() const;
+
+    /// @brief Moment groups the outputs due now (and the step line if @p stepLog) read for @p pc.
+    [[nodiscard]] opalx::moments::Request outputMomentsDue(
+            const ParticleContainer_t& pc, bool psDump, bool statDump, bool stepLog) const;
+
+    /**
+     * @brief Moments of every non-empty container holding what outputMomentsDue() lists; empty
+     *        containers get an empty value. Entries of @p computed that already hold it are
+     *        reused. Collective.
+     */
+    [[nodiscard]] std::vector<opalx::moments::BeamMoments> momentsOfContainers(
+            bool psDump, bool statDump, bool stepLog,
+            std::span<const opalx::moments::BeamMoments> computed) const;
 
     /// @brief Accept beamline visitor, prepare sections, compute and save 3D lattice.
     void prepareSections();

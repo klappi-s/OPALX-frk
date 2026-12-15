@@ -5,8 +5,6 @@
  * Covers:
  * - Charge / mass storage in both `SingleValue` and `Attributes` QM modes.
  * - Round-trip `scaleDtByCharge` / `unscaleDtByCharge` in both QM modes.
- * - Moment computation stability (empty and known-data cases).
- * - Min / max position computation.
  * - `markParticlesOutside` and `deleteInvalidParticles` mask-driven deletion.
  * - Catalyst loss records in the laboratory frame before particle deletion.
  * - Propagation of periodic and open boundary conditions to the P3M overlap layout.
@@ -37,6 +35,7 @@
 #endif
 
 #include "Ippl.h"
+#include "Moments/BeamMoments.h"
 #include "PartBunch/ParticleContainer.hpp"
 #include "SpaceCharge/SpaceChargeFrames.h"
 #include "Utilities/Options.h"
@@ -260,90 +259,34 @@ namespace {
         }
     }
 
-    // ================================================================
-    // Moments & MinMax – empty container (no NaN / crash)
-    // ================================================================
-
-    TEST_F(ParticleContainerTest, MomentsAndMinMax_EmptyContainer_NoNaN) {
-        Options::useQMAttributes = false;
-        auto pc                  = makeContainer();
-
-        ASSERT_EQ(pc->getLocalNum(), 0u);
-
-        pc->updateMoments();
-        pc->computeMinMaxR();
-
-        auto meanR = pc->getMeanR();
-        auto rmsR  = pc->getRmsR();
-        auto minR  = pc->getMinR();
-        auto maxR  = pc->getMaxR();
-
-        for (unsigned d = 0; d < 3; ++d) {
-            EXPECT_TRUE(std::isfinite(meanR[d])) << "meanR[" << d << "]";
-            EXPECT_TRUE(std::isfinite(rmsR[d])) << "rmsR[" << d << "]";
-            EXPECT_TRUE(std::isfinite(minR[d])) << "minR[" << d << "]";
-            EXPECT_TRUE(std::isfinite(maxR[d])) << "maxR[" << d << "]";
-            EXPECT_LE(minR[d], maxR[d]) << "min > max at dim " << d;
-        }
-    }
-
-    // ================================================================
-    // Moments – known symmetric data → mean ≈ 0, rms ≈ 1
-    // ================================================================
-
-    TEST_F(ParticleContainerTest, Moments_KnownSymmetricData) {
-        Options::useQMAttributes = false;
-        auto pc                  = makeContainer();
-
-        std::vector<std::array<double, 3>> positions;
-        if (ippl::Comm->rank() == 0) {
-            positions = {{1.0, 1.0, 1.0}, {-1.0, -1.0, -1.0}, {1.0, -1.0, 1.0}, {-1.0, 1.0, -1.0}};
-        }
-        createParticlesAt(pc, positions);
-        pc->setM(1.0);
-
-        pc->updateMoments();
-
-        auto meanR = pc->getMeanR();
-        for (unsigned d = 0; d < 3; ++d) {
-            EXPECT_NEAR(meanR[d], 0.0, 1e-14) << "meanR[" << d << "]";
-        }
-
-        auto rmsR = pc->getRmsR();
-        for (unsigned d = 0; d < 3; ++d) {
-            EXPECT_NEAR(rmsR[d], 1.0, 1e-14) << "rmsR[" << d << "]";
-        }
-    }
-
-    // ================================================================
-    // MinMax R – known particle positions
-    // ================================================================
-
-    TEST_F(ParticleContainerTest, MinMaxR_KnownPositions) {
-        Options::useQMAttributes = false;
-        auto pc                  = makeContainer();
-
-        std::vector<std::array<double, 3>> positions;
-        if (ippl::Comm->rank() == 0) {
-            positions = {{1.0, 2.0, 3.0}, {-0.5, -1.5, 0.0}, {0.0, 0.0, -2.0}};
-        }
-        createParticlesAt(pc, positions);
-
-        pc->computeMinMaxR();
-
-        auto minR = pc->getMinR();
-        auto maxR = pc->getMaxR();
-
-        EXPECT_NEAR(minR[0], -0.5, 1e-14);
-        EXPECT_NEAR(minR[1], -1.5, 1e-14);
-        EXPECT_NEAR(minR[2], -2.0, 1e-14);
-
-        EXPECT_NEAR(maxR[0], 1.0, 1e-14);
-        EXPECT_NEAR(maxR[1], 2.0, 1e-14);
-        EXPECT_NEAR(maxR[2], 3.0, 1e-14);
-    }
-
 #ifdef IPPL_ENABLE_CATALYST
+    // Three ring probes register private histories with identical names. Catalyst must
+    // accept this container and keep both IDs and all enabled public particle arrays.
+    TEST_F(ParticleContainerTest, CatalystOmitsInternalProbeAndMigrationData) {
+        for (const bool perParticle : {false, true}) {
+            Options::useQMAttributes = perParticle;
+            auto pc = makeContainer(PC_t::LayoutType::Spatial, ippl::BC::PERIODIC, perParticle);
+            pc->createParticles(1);
+            for (size_t i = 0; i < 3; ++i) pc->probeHistory(i);
+            pc->migrationPositions();
+
+            const auto selection = opalx::catalystParticleAttributes(*pc);
+            std::vector<std::string> names;
+            pc->forAllAttributes([&](const auto* attribute) {
+                if (!pc->isBuiltinAttribute(attribute)) names.push_back(attribute->get_name());
+            });
+            EXPECT_EQ(selection.validationError(names), "");
+            EXPECT_FALSE(selection.selects(pc->probeHistory(0).get_name()));
+            EXPECT_FALSE(selection.selects(pc->migrationPositions().get_name()));
+            EXPECT_TRUE(selection.includesParticleIds());
+            EXPECT_TRUE(selection.includesRankIds());
+            for (auto name : {"dt", "Phi", "Bin", "P", "E", "B", "InvalidMask"})
+                EXPECT_TRUE(selection.selects(name));
+            for (auto name : {"Q", "M", "Pol"})
+                EXPECT_EQ(selection.selects(name), perParticle);
+        }
+    }
+
     // With one or more MPI ranks, only rank zero has a loss. Recording must preserve the
     // mask for deletion, omit survivors and write the marked ID at its lab-frame position.
     TEST_F(ParticleContainerTest, CatalystRecordsMarkedParticleBeforeRemoval) {
@@ -394,34 +337,18 @@ namespace {
 #endif
 
     // ================================================================
-    // markParticlesOutside – edge cases
+    // markParticlesOutside - box edge cases
     // ================================================================
 
-    TEST_F(ParticleContainerTest, MarkParticlesOutside_NegativeSigma_ReturnsZero) {
+    TEST_F(ParticleContainerTest, MarkParticlesOutside_BoxContainingAll_MarksNone) {
         Options::useQMAttributes = false;
         auto pc                  = makeContainer();
 
-        std::vector<std::array<double, 3>> positions = {{{0.0, 0.0, 0.0}}};
+        std::vector<std::array<double, 3>> positions = {{{0.0, 0.0, 0.0}}, {{1.0, -1.0, 2.0}}};
         createParticlesAt(pc, positions);
-        pc->setM(1.0);
 
         size_t localBefore = pc->getLocalNum();
-        auto marked        = pc->markParticlesOutside(-1.0);
-
-        EXPECT_EQ(marked, 0u);
-        EXPECT_EQ(pc->getLocalNum(), localBefore);
-    }
-
-    TEST_F(ParticleContainerTest, MarkParticlesOutside_ZeroSigma_ReturnsZero) {
-        Options::useQMAttributes = false;
-        auto pc                  = makeContainer();
-
-        std::vector<std::array<double, 3>> positions = {{{0.0, 0.0, 0.0}}};
-        createParticlesAt(pc, positions);
-        pc->setM(1.0);
-
-        size_t localBefore = pc->getLocalNum();
-        auto marked        = pc->markParticlesOutside(0.0);
+        auto marked = pc->markParticlesOutside(Vector_t<double, 3>(-3.0), Vector_t<double, 3>(3.0));
 
         EXPECT_EQ(marked, 0u);
         EXPECT_EQ(pc->getLocalNum(), localBefore);
@@ -432,7 +359,7 @@ namespace {
         auto pc                  = makeContainer();
 
         ASSERT_EQ(pc->getLocalNum(), 0u);
-        auto marked = pc->markParticlesOutside(3.0);
+        auto marked = pc->markParticlesOutside(Vector_t<double, 3>(-1.0), Vector_t<double, 3>(1.0));
         EXPECT_EQ(marked, 0u);
     }
 
@@ -461,8 +388,13 @@ namespace {
         createParticlesAt(pc, positions);
         pc->setM(1.0);
 
-        size_t totalBefore = pc->getTotalNum();
-        auto marked        = pc->markParticlesOutside(2.0);
+        // The 2-sigma box the tracker builds for BOUNDPDESTROY.
+        const auto moments = opalx::moments::compute(
+                *pc, opalx::moments::Moment::MeanPosition | opalx::moments::Moment::Spread);
+        const Vector_t<double, 3> halfWidth = 2.0 * moments.rmsR();
+        size_t totalBefore                  = pc->getTotalNum();
+        auto marked =
+                pc->markParticlesOutside(moments.meanR() - halfWidth, moments.meanR() + halfWidth);
 
         EXPECT_EQ(marked, 1u);
 

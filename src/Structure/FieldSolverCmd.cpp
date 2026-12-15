@@ -20,6 +20,8 @@
 //
 #include "Structure/FieldSolverCmd.h"
 
+#include <cmath>
+
 #include <map>
 
 #include "AbstractObjects/Element.h"
@@ -29,6 +31,7 @@
 #include "Expressions/SAutomatic.h"
 #include "Expressions/SRefExpr.h"
 #include "Physics/Physics.h"
+#include "SpaceCharge/SpaceChargeConfig.h"
 #include "Structure/BinningCmd.h"
 #include "Utilities/OpalException.h"
 
@@ -42,14 +45,39 @@ FieldSolverCmd::FieldSolverCmd()
               "The \"FIELDSOLVER\" statement defines data for a the field solver") {
     itsAttr[FIELDSOLVER::TYPE] = Attributes::makePredefinedString(
             "TYPE", "Name of the attached field solver.",
-            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5"});
+            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5", "KV", "AXISYMMETRIC"});
+    itsAttr[FIELDSOLVER::CURRENT] =
+            Attributes::makeReal("CURRENT", "Explicit coasting current magnitude [A], KV only.");
 
     itsAttr[FIELDSOLVER::BINS] = Attributes::makeString(
             "BINS", "Name of BINNING definition to be used, or NONE for no binning.", "NONE");
 
     itsAttr[FIELDSOLVER::NX] = Attributes::makeReal("NX", "Meshsize in x");
     itsAttr[FIELDSOLVER::NY] = Attributes::makeReal("NY", "Meshsize in y");
-    itsAttr[FIELDSOLVER::NZ] = Attributes::makeReal("NZ", "Meshsize in z");
+    itsAttr[FIELDSOLVER::NZ] = Attributes::makeReal(
+            "NZ", "Mesh size in z. For TYPE=AXISYMMETRIC, the longitudinal cell count.");
+    itsAttr[FIELDSOLVER::NR] =
+            Attributes::makeReal("NR", "Radial cell count for TYPE=AXISYMMETRIC.");
+    itsAttr[FIELDSOLVER::MIN_GRID] = Attributes::makeReal(
+            "MIN_GRID",
+            "Minimum rest-frame cell length [m] for TYPE=AXISYMMETRIC. Enlarges the "
+            "longitudinal grid if needed to keep NZ fixed.",
+            opalx::spacecharge::AxisymmetricRZConfig::defaultMinimumLongitudinalCellSize);
+    using ReuseConfig = opalx::spacecharge::AxisymmetricRZReuseConfig;
+
+    itsAttr[FIELDSOLVER::REUSE_FIELDS] = Attributes::makeBool(
+            "REUSE_FIELDS", "Reuse solved field grids when eligible [AXISYMMETRIC only].", false);
+    itsAttr[FIELDSOLVER::REUSE_MAXSTEPS] = Attributes::makeReal(
+            "REUSE_MAXSTEPS",
+            "Limit on tracker steps since the last full solve [AXISYMMETRIC only].",
+            static_cast<double>(ReuseConfig::defaultMaximumSteps));
+    itsAttr[FIELDSOLVER::REUSE_MAXTIME] = Attributes::makeReal(
+            "REUSE_MAXTIME",
+            "Limit on elapsed tracker time [s] since the last full solve [AXISYMMETRIC only].",
+            ReuseConfig::defaultMaximumTime);
+    itsAttr[FIELDSOLVER::REUSE_TOL] = Attributes::makeReal(
+            "REUSE_TOL", "Fractional tolerance for field reuse [AXISYMMETRIC only].",
+            ReuseConfig::defaultTolerance);
 
     itsAttr[FIELDSOLVER::PARFFTX] =
             Attributes::makeBool("PARFFTX", "True, dimension 0 i.e x is parallelized", false);
@@ -87,10 +115,33 @@ FieldSolverCmd::FieldSolverCmd()
             "2/cutoff); used unless RCUT is given.",
             2.0);
 
+    itsAttr[FIELDSOLVER::REPEATS] = Attributes::makeReal(
+            "REPEATS",
+            "Copies of the bunch field on each side along the beam axis, as for a train of "
+            "identical bunches spaced by REPEAT_SPACING; TYPE=OPEN or P3M with open boundaries.",
+            0.0);
+
+    itsAttr[FIELDSOLVER::REPEATSPACING] = Attributes::makeReal(
+            "REPEAT_SPACING",
+            "Lab-frame spacing of the REPEATS copies in m (beta*c/f for bunches "
+            "in neighbouring RF buckets).",
+            0.0);
+
+    itsAttr[FIELDSOLVER::PERIODICBOX] = Attributes::makeReal(
+            "PERIODICBOX",
+            "Edge length in m of a fixed all-periodic cube centered on the solve-frame origin; "
+            "zero derives the box from the particle extents at every solve.",
+            0.0);
+
     itsAttr[FIELDSOLVER::BBOXINCR] =
             Attributes::makeReal("BBOXINCR", "Increase of bounding box in % ", 2.0);
 
     // Attributes for FFT2D5 mode
+    itsAttr[FIELDSOLVER::FFT2D5MODEL] = Attributes::makePredefinedString(
+            "FFT2D5MODEL",
+            "FFT2D5 model identity. ORIGINAL retains independent transverse 2D slices "
+            "and the PIPEMODE longitudinal closure; numerical behavior is unchanged.",
+            {"ORIGINAL"}, "ORIGINAL");
     itsAttr[FIELDSOLVER::PIPEMODE] = Attributes::makePredefinedString(
             "PIPEMODE",
             "Longitudinal-field geometry model; transverse Poisson slices remain open [FFT2D5].",
@@ -135,6 +186,11 @@ FieldSolverCmd* FieldSolverCmd::find(const std::string& name) {
 std::string FieldSolverCmd::getType() const {
     return Attributes::getString(itsAttr[FIELDSOLVER::TYPE]);
 }
+double FieldSolverCmd::getCoastingCurrent() const {
+    if (itsAttr[FIELDSOLVER::CURRENT].defaultUsed())
+        throw OpalException("FIELDSOLVER", "KV requires explicit CURRENT [A].");
+    return Attributes::getReal(itsAttr[FIELDSOLVER::CURRENT]);
+}
 
 std::string FieldSolverCmd::getBinsName() const {
     return Attributes::getString(itsAttr[FIELDSOLVER::BINS]);
@@ -152,10 +208,27 @@ double FieldSolverCmd::getP3MCutoffCells() const {
     return Attributes::getReal(itsAttr[FIELDSOLVER::P3MRCUTCELLS]);
 }
 
+double FieldSolverCmd::getPeriodicBox() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::PERIODICBOX]);
+}
+
 bool FieldSolverCmd::hasP3MCutoff() const { return !itsAttr[FIELDSOLVER::P3MRCUT].defaultUsed(); }
 
 bool FieldSolverCmd::hasP3MCutoffCells() const {
     return !itsAttr[FIELDSOLVER::P3MRCUTCELLS].defaultUsed();
+}
+
+int FieldSolverCmd::getRepeatCount() const {
+    const double repeats = Attributes::getReal(itsAttr[FIELDSOLVER::REPEATS]);
+    if (repeats < 0.0 || repeats != std::floor(repeats)) {
+        throw OpalException(
+                "FieldSolverCmd::getRepeatCount", "REPEATS must be a non-negative integer.");
+    }
+    return static_cast<int>(repeats);
+}
+
+double FieldSolverCmd::getRepeatSpacing() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REPEATSPACING]);
 }
 
 BCHandler<3> FieldSolverCmd::constructBCHandler() const {
@@ -175,6 +248,28 @@ double FieldSolverCmd::getNY() const { return Attributes::getReal(itsAttr[FIELDS
 
 double FieldSolverCmd::getNZ() const { return Attributes::getReal(itsAttr[FIELDSOLVER::NZ]); }
 
+double FieldSolverCmd::getNR() const { return Attributes::getReal(itsAttr[FIELDSOLVER::NR]); }
+
+double FieldSolverCmd::getMinimumLongitudinalCellSize() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::MIN_GRID]);
+}
+
+bool FieldSolverCmd::getReuseFields() const {
+    return Attributes::getBool(itsAttr[FIELDSOLVER::REUSE_FIELDS]);
+}
+
+double FieldSolverCmd::getReuseMaxSteps() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_MAXSTEPS]);
+}
+
+double FieldSolverCmd::getReuseMaxTime() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_MAXTIME]);
+}
+
+double FieldSolverCmd::getReuseTolerance() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_TOL]);
+}
+
 void FieldSolverCmd::setNX(double value) { Attributes::setReal(itsAttr[FIELDSOLVER::NX], value); }
 
 void FieldSolverCmd::setNY(double value) { Attributes::setReal(itsAttr[FIELDSOLVER::NY], value); }
@@ -187,6 +282,15 @@ double FieldSolverCmd::getBoxIncr() const {
 
 void FieldSolverCmd::update() {}
 
+std::string FieldSolverCmd::getFFT2D5Model() const {
+    return Attributes::getString(itsAttr[FIELDSOLVER::FFT2D5MODEL]);
+}
+bool FieldSolverCmd::hasFFT2D5Model() const {
+    return !itsAttr[FIELDSOLVER::FFT2D5MODEL].defaultUsed();
+}
+void FieldSolverCmd::setFFT2D5Model(const std::string& model) {
+    Attributes::setPredefinedString(itsAttr[FIELDSOLVER::FFT2D5MODEL], model);
+}
 std::string FieldSolverCmd::getPipeMode() const {
     return Attributes::getString(itsAttr[FIELDSOLVER::PIPEMODE]);
 }
@@ -234,7 +338,8 @@ FieldSolverCmdType FieldSolverCmd::getFieldSolverCmdType() const {
     static const std::map<std::string, FieldSolverCmdType> types = {
             {"NONE", FieldSolverCmdType::NONE}, {"FFT", FieldSolverCmdType::FFT},
             {"P3M", FieldSolverCmdType::P3M},   {"OPEN", FieldSolverCmdType::OPEN},
-            {"CG", FieldSolverCmdType::CG},     {"FFT2D5", FieldSolverCmdType::FFT2D5}};
+            {"CG", FieldSolverCmdType::CG},     {"FFT2D5", FieldSolverCmdType::FFT2D5},
+            {"KV", FieldSolverCmdType::KV},     {"AXISYMMETRIC", FieldSolverCmdType::AXISYMMETRIC}};
     const auto found = types.find(getType());
     if (found == types.end()) {
         throw OpalException("FieldSolverCmd::getFieldSolverCmdType", "Unknown or missing TYPE.");
@@ -259,6 +364,36 @@ BinningCmd* FieldSolverCmd::getBinningCmd() const {
 Inform& FieldSolverCmd::printInfo(Inform& os) const {
     os << "* ************* F I E L D S O L V E R ********************************************** "
        << endl;
+    if (getType() == "KV") {
+        os << "* FIELDSOLVER  " << getOpalName() << '\n'
+           << "* TYPE         KV (transverse coasting RMS force closure)\n"
+           << "* CURRENT      " << getCoastingCurrent() << " [A]\n"
+           << "* RANKS        " << ippl::Comm->size() << '\n'
+           << "* No longitudinal match; effective forces are not physical self E/B diagnostics.\n"
+           << "* "
+              "********************************************************************************** "
+           << endl;
+        return os;
+    }
+    if (getType() == "AXISYMMETRIC") {
+        os << "* FIELDSOLVER  " << getOpalName() << '\n'
+           << "* TYPE         AXISYMMETRIC (finite-bunch radial and longitudinal fields)\n"
+           << "* RANKS        " << ippl::Comm->size() << '\n'
+           << "* NR           " << getNR() << '\n'
+           << "* NZ           " << getNZ() << '\n'
+           << "* MIN_GRID     " << getMinimumLongitudinalCellSize() << " [m, rest frame]\n"
+           << "* BBOXINCR     " << getBoxIncr() << '\n'
+           << "* REUSE_FIELDS " << (getReuseFields() ? "TRUE" : "FALSE") << '\n';
+        if (getReuseFields()) {
+            os << "* REUSE_MAXSTEPS " << getReuseMaxSteps() << '\n'
+               << "* REUSE_MAXTIME  " << getReuseMaxTime() << " [s]\n"
+               << "* REUSE_TOL      " << getReuseTolerance() << '\n';
+        }
+        os << "* "
+              "********************************************************************************** "
+           << endl;
+        return os;
+    }
     os << "* FIELDSOLVER  " << getOpalName() << '\n'
        << "* BINS         " << getBinsName() << '\n'
        << "* TYPE         " << getType() << '\n'
@@ -269,6 +404,10 @@ Inform& FieldSolverCmd::printInfo(Inform& os) const {
        << "* BBOXINCR     " << Attributes::getReal(itsAttr[FIELDSOLVER::BBOXINCR]) << '\n'
        << "* GREENSF      " << Attributes::getString(itsAttr[FIELDSOLVER::GREENSF]) << endl;
 
+    if (getType() == "FFT2D5") {
+        os << "* FFT2D5MODEL  " << getFFT2D5Model() << endl;
+    }
+
     if (getType() == "P3M") {
         if (hasP3MCutoff()) {
             const double cutoff = getP3MCutoff();
@@ -278,6 +417,11 @@ Inform& FieldSolverCmd::printInfo(Inform& os) const {
             os << "* RCUT_CELLS   " << getP3MCutoffCells() << " [largest mesh spacing]" << '\n'
                << "* ALPHA        2/RCUT, updated with the mesh" << endl;
         }
+    }
+
+    if (getRepeatCount() > 0) {
+        os << "* REPEATS      " << getRepeatCount() << " on each side, spacing "
+           << getRepeatSpacing() << " [m]" << endl;
     }
 
     if (Attributes::getBool(itsAttr[FIELDSOLVER::PARFFTX])) {

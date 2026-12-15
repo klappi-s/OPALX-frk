@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "../TemporaryDirectory.h"
 
 #include <algorithm>
 #include <array>
@@ -26,7 +27,7 @@ protected:
 
     void SetUp() override {
         pc           = makeContainer(false);
-        tempFilename = "emittedfromfile_test_input.dat";
+        tempFilename = (directory_m.create("opalx-emitted-fromfile") / "input.dat").string();
     }
 
     /// Container on the test mesh; @p spin turns on the per-particle polarization Pol.
@@ -52,11 +53,7 @@ protected:
         return container;
     }
 
-    void TearDown() override {
-        if (!tempFilename.empty()) {
-            std::remove(tempFilename.c_str());
-        }
-    }
+    void TearDown() override { directory_m.reset(); }
 
     void allocate(size_t globalCapacity) {
         const int nranks           = std::max(1, ippl::Comm->size());
@@ -104,6 +101,7 @@ protected:
     std::shared_ptr<BunchStateHandler> bunchStateHandler;
     ippl::Vector<int, 3> nr;
     bool isAllPeriodic_m = true;
+    opalx::test::TemporaryDirectory directory_m;
     std::string tempFilename;
 };
 
@@ -196,6 +194,46 @@ TEST_F(EmittedFromFileTest, EmitsSortedRecordsWithFractionalDtAndHalfStepDrift) 
 
     sampler.emitParticles(tStart + 2.0e-12, 1.0e-12);
     EXPECT_EQ(globalParticleCount(), static_cast<size_t>(3));
+}
+
+TEST_F(EmittedFromFileTest, BirthPositionsRetainTheFractionalDurationWithoutADrift) {
+    writeCountHeaderDump();
+    allocate(4);
+
+    EmittedFromFile sampler(pc, tempFilename);
+    sampler.setEmissionOffsets(
+            Vector_t<double, 3>(0.0, 0.0, 0.3), Vector_t<double, 3>(0.0), 0.0, "NONE");
+    size_t requested = 0;
+    sampler.generateParticles(requested, nr);
+    ASSERT_EQ(requested, 3u);
+    sampler.emitParticlesAtBirth(-sampler.getGlobalTimeShift(), 1.0e-12);
+    EXPECT_EQ(globalParticleCount(), 2u);
+
+    const auto r  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+    const auto p  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
+    const auto dt = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->dt.getView());
+    for (std::size_t i = 0; i < pc->getLocalNum(); ++i) {
+        EXPECT_DOUBLE_EQ(r(i)[2], 0.3);
+        const double duration = p(i)[2] == 0.4 ? 1.0e-12 : 0.5e-12;
+        EXPECT_NEAR(dt(i), duration, 1.0e-18);
+    }
+}
+
+TEST_F(EmittedFromFileTest, ZeroRemainingTimePreservesPhysicalPosition) {
+    allocate(4);
+    pc->createParticles(1);
+    const Vector_t<double, 3> birthPosition(1.0e-3, 2.0e-3, 0.0);
+    pc->R  = birthPosition;
+    pc->dt = 0.0;
+
+    pc->switchToUnitlessPositions();
+    pc->switchOffUnitlessPositions();
+
+    const auto positions =
+            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        EXPECT_DOUBLE_EQ(positions(0)[axis], birthPosition[axis]);
+    }
 }
 
 TEST_F(EmittedFromFileTest, EmittedParticlesGetBeamPolarization) {
