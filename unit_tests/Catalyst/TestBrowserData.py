@@ -1,11 +1,12 @@
-"""Exercise full and rolling diagnostic histories, MPI domain outlines, persistent loss markers, ID-based trails, beamline passage and styling, fields, cameras, the laboratory top view and capture in local ParaView."""
+"""Exercise full and rolling diagnostic histories, MPI domain outlines, persistent loss markers, ID-based trails, beamline passage and styling, fields, cameras, the laboratory top view, recording limits, offline gallery assets and capture in local ParaView."""
 from pathlib import Path
 import base64
 import socket
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from paraview import simple as pv
@@ -20,19 +21,20 @@ from vtkmodules.vtkCommonDataModel import vtkCompositeDataSet, vtkMultiBlockData
 
 catalyst = Path(__file__).resolve().parents[2] / "catalyst"
 sys.path.insert(0, str(catalyst))
-sys.path.insert(0, str(catalyst / "profiles"))
-from host_service import ports
-from opalx_capture import ViewCapture
-from opalx_domain import DomainOutlines
-from opalx_density import ChargeDensity
-from opalx_diagnostics import BeamHistory
-from opalx_losses import ParticleLosses
-from opalx_geometry import (PassagePlanes, block_styles, element_colours, element_passage, geometry_elements,
-                            passage_position, set_geometry_display, set_geometry_legend)
-from opalx_trails import ParticleTrails, transform
-from opalx_top_view import frame_position, lattice_projection
-from opalx_scene import ParticleRangeHistory, finite_component_range
-from opalx_rendering import BunchCamera, CameraAngleLink, CameraDirections, FieldRendering, camera_orientation, colour_limits, style_particles
+from opalx_viz.live.host_service import finish_trame, ports
+from opalx_viz.trame.capture import ViewCapture
+from opalx_viz.trame.domain import DomainOutlines
+from opalx_viz.trame.density import ChargeDensity
+from opalx_viz.trame.diagnostics import BeamHistory
+from opalx_viz.trame.losses import ParticleLosses
+from opalx_viz.trame.passage import PassagePlanes, element_passage, passage_position
+from opalx_viz.rendering.geometry import (block_styles, element_colours, geometry_elements,
+                            set_geometry_display, set_geometry_legend)
+from opalx_viz.rendering.views import apply_styles
+from opalx_viz.trame.trails import ParticleTrails, transform
+from opalx_viz.trame.top_view import frame_position, lattice_projection
+from opalx_viz.scene.ranges import ParticleRangeHistory, finite_component_range
+from opalx_viz.rendering import BunchCamera, CameraAngleLink, CameraDirections, FieldRendering, camera_orientation, colour_limits, style_particles
 
 
 def producer(points, **arrays):
@@ -228,7 +230,7 @@ class BrowserData(unittest.TestCase):
                 return [image.GetScalarComponentAsDouble(col, row, 0, i) for i in range(3)]
             self.assertEqual(pixel(-4., 3.), [255, 0, 0])
             self.assertEqual(pixel(5., -1.), [0, 255, 0])
-            self.assertEqual(pixel(0., 1.), [255, 255, 255])
+            self.assertEqual(pixel(0., 1.), [11, 20, 33])
             visible = lattice_projection(model, colours, ["QUAD"])
             self.assertEqual(visible["legend"], {"BEND": "#ff0000"})
             self.assertLess(visible["bounds"][1], 0.)
@@ -275,6 +277,95 @@ class BrowserData(unittest.TestCase):
         self.assertEqual(ParticleRangeHistory.limits(received, "Extra", 0), (6., 9.))
         self.assertIsNone(ParticleRangeHistory.limits(received, "Missing", 0))
 
+    # A copied capture directory must display its own logo without a running Live server.
+    def test_offline_gallery_logo(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            capture = ViewCapture(directory)
+            logo = catalyst / "opalx_viz/trame/assets/opalx-logo.png"
+            self.assertEqual((directory / logo.name).read_bytes(), logo.read_bytes())
+            self.assertIn('src="opalx-logo.png"', (directory / "index.html").read_text())
+            self.assertEqual(capture.gallery.history, [])
+
+    # Exercise the real recorder, step filter and gallery. Reuse one small ParaView render
+    # so crossing the old cap does not require hundreds of identical screenshots.
+    def test_recording_frame_limits(self):
+        with TemporaryDirectory() as tmp, patch("opalx_viz.trame.capture.shutil.which", return_value=None):
+            capture = ViewCapture(Path(tmp))
+            view = pv.CreateView("RenderView")
+            view.ViewSize = [96, 64]
+            image = Path(tmp) / "sample.png"
+            capture.image(view, image)
+
+            def reuse_frame(view, path, overview):
+                path.hardlink_to(image)
+
+            with patch.object(capture, "image", side_effect=reuse_frame):
+                capture.start(1)
+                for step in range(301):
+                    capture.record(view, step, "0", "Bunch")
+                self.assertIsNone(capture.manifest)
+                self.assertEqual(capture.frames, 300)
+
+                capture.start(1, None)
+                for step in range(301):
+                    capture.record(view, step, "0", "Bunch")
+                self.assertIsNotNone(capture.manifest)
+                self.assertEqual(capture.frames, 301)
+                capture.stop()
+                self.assertIn("steps 0–300 · 301 frames", capture.gallery.history[0]["label"])
+
+                capture.start(3, 2)
+                capture.record(view, 10, "0", "Bunch")
+                capture.record(view, 12, "0", "Bunch")
+                self.assertEqual(capture.frames, 1)
+                capture.record(view, 13, "0", "Bunch")
+                self.assertIsNone(capture.manifest)
+                self.assertIn("steps 10–13 · 2 frames", capture.gallery.history[0]["label"])
+                capture.start(2, 1)
+                capture.record(view, 20, "0", "Bunch")
+                self.assertIsNone(capture.manifest)
+                self.assertIn("step 20 · 1 frame", capture.gallery.history[0]["label"])
+
+    # Invalid limits must never create an unlimited recording, even on a direct callback.
+    def test_invalid_recording_limits(self):
+        with TemporaryDirectory() as tmp:
+            capture = ViewCapture(Path(tmp))
+            for interval, limit in ((0, 1), (10001, 1), (1, 0), (1, -1), (1, 1.5), (1, True), (1, "")):
+                with self.subTest(interval=interval, limit=limit), self.assertRaises(ValueError):
+                    capture.start(interval, limit)
+            self.assertIsNone(capture.manifest)
+            self.assertEqual(capture.serial, 0)
+
+    # Running out of space while closing a long recording must not abort the Live session.
+    def test_recording_close_error(self):
+        with TemporaryDirectory() as tmp:
+            capture = ViewCapture(Path(tmp))
+            capture.manifest = Mock()
+            capture.manifest.close.side_effect = OSError("No space left on device")
+            capture.stop()
+            self.assertIsNone(capture.manifest)
+            self.assertIsNone(capture.encoder)
+            self.assertIn("No space left", capture.notice)
+
+    # An active encoder earns another shutdown interval. A stalled encoder still times out.
+    def test_wait_for_recording_progress(self):
+        with TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            progress = session / "captures" / "encoding.progress"
+            progress.parent.mkdir()
+            process = Mock()
+
+            def timeout(timeout):
+                self.assertTrue((session / "finish").exists())
+                if not progress.exists():
+                    progress.write_text("frame=20")
+                raise subprocess.TimeoutExpired("trame", timeout)
+
+            process.wait.side_effect = timeout
+            finish_trame(session, process)
+            self.assertEqual(process.wait.call_count, 2)
+
     # A pending or failed encoder must never offer the frame list as a movie. The separate
     # snapshot link and frame metadata remain usable, including on machines without FFmpeg.
     def test_movie_download_during_encoding_and_failure(self):
@@ -285,7 +376,7 @@ class BrowserData(unittest.TestCase):
             capture.snapshot(view, 1)
             capture.start(1)
             capture.record(view, 2, "0", "Bunch")
-            with patch("opalx_capture.shutil.which", return_value="ffmpeg"), patch("opalx_capture.subprocess.Popen") as launch:
+            with patch("opalx_viz.trame.capture.shutil.which", return_value="ffmpeg"), patch("opalx_viz.trame.capture.subprocess.Popen") as launch:
                 launch.return_value.poll.side_effect = [None, 1]
                 capture.stop()
                 self.assertFalse(capture.poll())
@@ -296,7 +387,7 @@ class BrowserData(unittest.TestCase):
 
             capture.start(1)
             capture.record(view, 3, "0", "Bunch")
-            with patch("opalx_capture.shutil.which", return_value=None):
+            with patch("opalx_viz.trame.capture.shutil.which", return_value=None):
                 capture.stop()
             self.assertIn("FFmpeg is unavailable", capture.notice)
             self.assertFalse(capture.gallery.history[0]["movies"])
@@ -633,6 +724,68 @@ class BrowserData(unittest.TestCase):
             self.assertEqual(display.Opacity, .5)
         empty = producer([[0, 0, 0]])
         self.assertEqual(element_colours(geometry_elements(empty), colours), {})
+
+    # Desktop and PNG views should show both jaws and omit the hidden pipes from the view and legend.
+    def test_preset_jaw_visibility(self):
+        blocks = vtkMultiBlockDataSet()
+        for i, kind in enumerate(("BOX", "COLLIMATOR", "BOX")):
+            leaf = vtkPolyData()
+            label = vtkStringArray()
+            label.SetName("element_type")
+            label.InsertNextValue(kind)
+            leaf.GetFieldData().AddArray(label)
+            blocks.SetBlock(i, leaf)
+        source = pv.TrivialProducer()
+        source.GetClientSideObject().SetOutput(blocks)
+        source.UpdatePipeline()
+        view = pv.CreateView("RenderView")
+        display = pv.Show(source, view)
+        spec = dict(geometry=dict(representation="Surface", opacity=.2, by_type=True),
+                    hidden_types=["COLLIMATOR"], legend=True)
+        with patch("opalx_viz.rendering.views.preset_colours", return_value={"BOX": "#777777", "COLLIMATOR": "#999999"}):
+            apply_styles([view], spec, None, None, source, None)
+        self.assertEqual(list(display.BlockSelectors), ["//*[@cid='1']", "//*[@cid='3']"])
+        self.assertEqual(list(display.LookupTable.Annotations), ["BOX", "BOX"])
+
+    # The generated contour and fill are separate VTK leaves but one physical
+    # placement. Check the actual selectors and per-part properties in ParaView.
+    def test_illustrated_placement(self):
+        blocks = vtkMultiBlockDataSet()
+        for i, part in enumerate(("outline", "face", "outline", "face")):
+            cube = vtkCubeSource()
+            cube.Update()
+            leaf = cube.GetOutput()
+            for key, value in (("display_part", part), ("element_type", "SOLENOID"),
+                               ("element_name", "S"), ("placement_id", f"S[{1+i//2}]"),
+                               ("coil_group", "S[1]")):
+                field = vtkStringArray()
+                field.SetName(key)
+                field.InsertNextValue(value)
+                leaf.GetFieldData().AddArray(field)
+            blocks.SetBlock(i, leaf)
+        source = pv.TrivialProducer()
+        source.GetClientSideObject().SetOutput(blocks)
+        source.UpdatePipeline()
+        elements = geometry_elements(source)
+        self.assertEqual([e["label"] for e in elements], ["S [1]", "S [2]"])
+        first, second = elements
+        def style(hidden=(), colours=None, representation="Surface"):
+            return block_styles(elements, .16, {"SOLENOID": "#43d6a6"}, (), hidden,
+                                {}, {}, colours or {}, representation)
+        props, entries = style()
+        self.assertEqual(props["BlockSelectors"], [first["selector"], first["face"]])
+        self.assertGreater(float(props["BlockOpacities"][1]), .8)
+        self.assertEqual(entries[0][1], "SOLENOID ×2")
+        props, _ = style({"S[1]"}, {"S[2]": "#123456"})
+        self.assertEqual(props["BlockColors"][::4], [second["selector"], second["face"]])
+        self.assertEqual(props["BlockSelectors"], props["BlockColors"][::4])
+        wire, _ = style({"S[1]"}, representation="Wireframe")
+        self.assertEqual(wire["BlockSelectors"], [second["selector"]])
+        view = pv.CreateView("RenderView")
+        display = pv.Show(source, view)
+        set_geometry_display(display, wire, True, .16, "Wireframe")
+        self.assertEqual(list(display.BlockSelectors), [second["selector"]])
+        self.assertEqual(element_passage(source, 1.)[1], {first["selector"], second["selector"]})
 
     # Repeated names must address distinct leaves in a nested VTM, including after hiding all and restoring defaults.
     def test_individual_beamline_elements(self):

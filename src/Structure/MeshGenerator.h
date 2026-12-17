@@ -11,6 +11,7 @@
 #ifndef MESHGENERATOR_H_
 #define MESHGENERATOR_H_
 
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,15 +44,18 @@ public:
 struct ElementDescription {
     std::string name;
     std::string type;
-    double length;
+    double length = 0;
     double startZ = 0.0;
     Vector_t<double, 3> position;
     matrix3x3_t rotation;
-    bool hasTransverse;
+    bool hasTransverse = false;
     std::string transverseKind;
-    double semiX;
-    double semiY;
-    int multipoleOrder;
+    double semiX = 0;
+    double semiY = 0;
+    int multipoleOrder = 0;
+    // Optional host-side display parameters. Lengths are in metres and angles in radians.
+    std::map<std::string, double> display;
+    MeshData displaySurface;
     std::vector<Vector_t<double, 3>> designPath;
 };
 
@@ -112,7 +116,8 @@ public:
      * makes its orientation visible; it imposes no detector acceptance limit.
      * These vertices are already global and must not undergo element placement.
      */
-    void addProbe(const Vector_t<double, 3>& start, const Vector_t<double, 3>& end);
+    void addProbe(const Vector_t<double, 3>& start, const Vector_t<double, 3>& end,
+                  const std::string& name = "PROBE");
 
     void write(const std::string& fname);
 
@@ -190,7 +195,7 @@ private:
      * Zero-field geometry arcs produce only a design-orbit polyline.
      * No aperture, field or tracking configuration is changed.
      */
-    static MeshData getScalingFFA(const ScalingFFAMagnet& magnet);
+    static MeshData getScalingFFA(const ScalingFFAMagnet& magnet, bool closeEnds = true);
 
     /**
      * @brief Build a quadrupole-like body from four longitudinal pole blocks.

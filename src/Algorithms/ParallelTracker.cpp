@@ -374,16 +374,13 @@ void ParallelTracker::execute() {
 #ifdef IPPL_ENABLE_CATALYST
     const auto& vizSettings = OpalCatalyst::settings();
     const bool fromDeck = vizSettings.enabled.has_value();
-    const auto liveMode = vizSettings.liveMode();
-    if (vizSettings.enabled.value_or(false) && liveMode != "MANUAL" && !vizSettings.live) {
-        throw OpalException("CATALYST", "A configured Live service requires LIVE=TRUE.");
-    }
-    if (vizSettings.enabled.value_or(false) && (vizSettings.servicePort || vizSettings.waitForClient)
-            && liveMode != "PVSERVER" && liveMode != "TRAME") {
+    const bool live = vizSettings.enabled.value_or(false) && vizSettings.liveEnabled();
+    if (live && (vizSettings.servicePort || vizSettings.waitForClient)
+            && vizSettings.liveMode != "PVSERVER" && vizSettings.liveMode != "TRAME") {
         throw OpalException("CATALYST", "SERVICE_PORT and WAIT_FOR_CLIENT require PVSERVER or TRAME.");
     }
     const char* envVis = std::getenv("IPPL_CATALYST_VIS");
-    const bool visualize = fromDeck ? (*vizSettings.enabled && (vizSettings.png || vizSettings.live))
+    const bool visualize = fromDeck ? (*vizSettings.enabled && (vizSettings.png || live))
                                     : (envVis && std::string_view(envVis) == "ON");
     // ParaView retains its initialization state after catalyst_finalize, across tracker instances.
     static bool usedParaViewSession = false;
@@ -392,8 +389,7 @@ void ParallelTracker::execute() {
                                        "Enable visualization on one TRACK block or launch separate runs.");
     }
     steering_m.reset();
-    if (vizSettings.enabled.value_or(false) && !vizSettings.steer.empty()) {
-        if (!vizSettings.live) throw OpalException("CATALYST", "STEER requires LIVE=TRUE.");
+    if (live && !vizSettings.steer.empty()) {
         steering_m = std::make_unique<opalx::ElementSteering>(OpalData::getInstance()->getP0() / Physics::c);
     }
 #endif
@@ -660,10 +656,13 @@ void ParallelTracker::execute() {
     // Spatial field selection belongs to compatible ring geometry, not to TURNS
     // or to a solver's ability to repeat an uncommitted midpoint solve.
     // General field-map/RF paths retain their existing device element kernels.
-    bool emitted = true;
-    for (const auto& samplers : emittingSamplers_m)
-        for (const auto& sampler : samplers)
-            if (sampler && !sampler->isEmissionDone(itsBunch_m->getT())) emitted = false;
+    const auto emissionDone = [&] {
+        for (const auto& samplers : emittingSamplers_m)
+            for (const auto& sampler : samplers)
+                if (sampler && !sampler->isEmissionDone(itsBunch_m->getT())) return false;
+        return true;
+    };
+    const bool emitted = emissionDone();
     spatialRing_m = ringPeriod_m > 0 && !hasCyclotronGaps()
                     && device_external::Builder::supports(itsOpalBeamline_m);
     // Checkpoints currently persist the ordinary step duration, not a pending
@@ -805,6 +804,10 @@ void ParallelTracker::execute() {
     std::unique_ptr<ippl::CatalystAdaptor> adaptor;
     std::vector<std::pair<size_t, ippl::ParticleChannelHandle>> catalystParticleHandles;
     int callbackEvery = 1;
+    double nextLiveTime = itsBunch_m->getT();
+    const bool afterEmission = vizSettings.pauseAt == "AFTER_EMISSION";
+    bool firstLive = live && (afterEmission || vizSettings.pauseAt == "START");
+    std::string liveSession;
     elementVizRegistry_m.reset();
     lossSession_m.clear();
 
@@ -820,7 +823,6 @@ void ParallelTracker::execute() {
         bool elementFields = false;
         auto* pic = spaceChargeSolver_m ? dynamic_cast<opalx::spacecharge::CartesianPIC3DAlgorithm*>(
                 &spaceChargeSolver_m->algorithm()) : nullptr;
-        std::string liveSession;
         auto steerReg = ippl::MakeVisRegistryRuntimePtr();
         if (fromDeck) {
             ippl::ProxyWriter::ScalarControls labels;
@@ -830,7 +832,7 @@ void ParallelTracker::execute() {
             scene.pipeline.steeringLabels = std::move(labels);
             liveSession = std::move(scene.liveSession);
             selfFields = scene.needsSelfField;
-            if (liveMode == "TRAME") {
+            if (vizSettings.liveMode == "TRAME") {
                 lossSession_m = liveSession;
                 browserDiagnostics_m = std::make_unique<opalx::CatalystDiagnostics>();
                 browserDiagnostics_m->open(liveSession);
@@ -848,7 +850,6 @@ void ParallelTracker::execute() {
                 }
             }
             adaptor = std::make_unique<ippl::CatalystAdaptor>(std::move(scene.pipeline));
-            callbackEvery = vizSettings.live ? 1 : vizSettings.extractEvery;
         } else {
             const char* envFields = std::getenv("OPALX_CATALYST_FIELDS");
             const std::string fields = envFields ? envFields : "";
@@ -1284,7 +1285,26 @@ void ParallelTracker::execute() {
 #ifdef IPPL_ENABLE_CATALYST
             {
                 const auto step = itsBunch_m->getGlobalTrackStep();
-                if (adaptor && step % callbackEvery == 0) {
+                // Test the schedule before preparing any particle or field channels. All ranks
+                // use the same accepted step and simulation time, including boundary substeps.
+                const bool timed = vizSettings.liveIntervalPs > 0.;
+                // The samplers use global birth inventories or the common simulation time.
+                // A particle lost during emission must not delay the first Live frame.
+                const bool scheduled = timed ? itsBunch_m->getT() >= nextLiveTime
+                                             : step % vizSettings.liveEvery == 0;
+                const bool publish = live &&
+                    (firstLive ? (!afterEmission || emissionDone()) : scheduled);
+                if (adaptor && (fromDeck ? (publish || vizSettings.pngDue(step)) : step % callbackEvery == 0)) {
+                    if (firstLive && publish) {
+                        if (afterEmission && vizSettings.png)
+                            opalx::signalCatalystEmissionDone(liveSession);
+                        firstLive = false;
+                    }
+                    if (timed && publish) {
+                        const double interval = vizSettings.liveIntervalPs * 1.e-12;
+                        const double elapsed = itsBunch_m->getT() - nextLiveTime;
+                        nextLiveTime += (std::floor(elapsed / interval) + 1.) * interval;
+                    }
                     // Update the bunch-frame transform on each particle channel
                     // so ParaView can transform geometry into the bunch frame.
 
@@ -2714,7 +2734,7 @@ void ParallelTracker::prepareSections() {
     MeshGenerator displayMesh;
     if (ippl::Comm->rank() == 0)
         for (const auto& probe : probeConfigs_m)
-            displayMesh.addProbe(probe.segment.start, probe.segment.end);
+            displayMesh.addProbe(probe.segment.start, probe.segment.end, probe.output);
     geometryDescriptionWritten_m = itsOpalBeamline_m.save3DLattice(displayMesh);
     itsOpalBeamline_m.save3DInput();
 }

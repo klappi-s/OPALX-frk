@@ -11,6 +11,8 @@
 namespace opalx {
     void checkCatalystSetup(std::string error);
 
+    void signalCatalystEmissionDone(const std::string& session);
+
     class CatalystService {
     public:
         CatalystService() = default;

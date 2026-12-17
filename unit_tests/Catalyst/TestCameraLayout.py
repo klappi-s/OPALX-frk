@@ -1,4 +1,4 @@
-"""Exercise the bundled Catalyst camera layout using one offscreen ParaView process and a synthetic field."""
+"""Exercise Catalyst camera layouts and Live frame delivery with synthetic data in one offscreen ParaView process."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -16,9 +16,10 @@ from vtkmodules.vtkCommonDataModel import (
 from vtkmodules.vtkIOImage import vtkPNGReader
 from vtkmodules.vtkIOXML import vtkXMLMultiBlockDataWriter
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "catalyst/profiles"))
-from opalx_scene import Scene
-from opalx_live import LiveDesktop
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "catalyst"))
+from opalx_viz.scene.controller import SceneController as Scene
+from opalx_viz.desktop.startup import LiveDesktop
+from opalx_viz.config import configuration
 
 
 def simulation_source():
@@ -106,6 +107,108 @@ class CameraLayoutTest(TestCase):
             reader.Update()
             self.assertEqual(reader.GetOutput().GetDimensions(), (2400, 600, 1))
 
+    # Resume after step 2. The two independent views share input data, preserve their
+    # own camera settings and both write real PNG files on the common multiple.
+    def test_named_sequences(self):
+        source = simulation_source()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "visualization.json"
+            config.write_text(json.dumps(configuration(SimpleNamespace(
+                deck=root, pipeline="particles", preset=None, features="default",
+                interval=2, live=False, png=True, mesh=True, trame=False, geometry=False,
+                camera_fit=None, camera_angle=None, zoom=None,
+                output=[["A", "2", "preset=default", "resolution=320", "resolution=240"],
+                        ["B", "3", "fields=electric-magnitude", "angle=90", "angle=0"]]))))
+            args = ["--live", "OFF", "--png", "ON", "--extract-every", "2",
+                    "--extracts_output_dir", str(root / "vtk_extracts"), "--visual-config", str(config)]
+            with patch.object(catalyst, "get_args", return_value=args), patch.object(
+                    pv, "PVTrivialProducer", return_value=source):
+                scene = Scene()
+            self.addCleanup(scene.finalize)
+            a, b = scene.presentations
+            self.assertIs(a.inputs, b.inputs)
+            self.assertIsNone(a.slice)
+            self.assertIsNone(b.particles)
+            self.assertNotEqual(a.angles, b.angles)
+            for cycle in range(3, 7):
+                scene.update(SimpleNamespace(time=cycle * 1.e-12, cycle=cycle))
+            images = root / "png_extracts"
+            self.assertEqual({str(p.relative_to(images)) for p in images.rglob("*.png")},
+                             {"A/A_000004.png", "A/A_000006.png", "B/B_000003.png", "B/B_000006.png"})
+            reader = vtkPNGReader()
+            reader.SetFileName(str(images / "A/A_000004.png"))
+            reader.Update()
+            self.assertEqual(reader.GetOutput().GetDimensions(), (320, 240, 1))
+
+    # During emission a scheduled PNG still renders. The first completed-bunch frame
+    # bypasses the stride once, then Live returns to the usual cadence.
+    def test_live_after_emission(self):
+        source = simulation_source()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "port").write_text("12345")
+            (root / "pause-at").write_text("AFTER_EMISSION")
+            args = ["--live", "ON", "--png", "ON", "--extract-every", "2",
+                    "--desktop-session", tmp, "--live-every", "5",
+                    "--extracts_output_dir", str(root / "vtk_extracts")]
+            with patch.object(catalyst, "get_args", return_value=args), patch.object(
+                    pv, "PVTrivialProducer", return_value=source):
+                scene = Scene()
+            self.addCleanup(scene.finalize)
+            with patch.object(scene.live, "update") as live:
+                scene.update(SimpleNamespace(time=2., cycle=2))
+                live.assert_not_called()
+                self.assertFalse(scene.options.EnableCatalystLive)
+                self.assertFalse(scene.primary.framed)
+                self.assertFalse((root / "cameras.json").exists())
+                self.assertTrue((root / "png_extracts/particles_000002.png").is_file())
+                (root / "emission-done").touch()
+                scene.update(SimpleNamespace(time=3., cycle=3))
+                self.assertTrue(scene.options.EnableCatalystLive)
+                self.assertTrue(scene.primary.framed)
+                self.assertTrue((root / "cameras.json").is_file())
+                live.assert_called_once_with(3.)
+                scene.update(SimpleNamespace(time=4., cycle=4))
+                self.assertEqual(scene.options.CatalystLiveTrigger.Frequency, 5)
+                live.assert_called_once_with(3.)
+                scene.update(SimpleNamespace(time=5., cycle=5))
+                self.assertEqual(live.call_count, 2)
+
+    # With three ranks, Live can interleave separate extracts. Simulate the rank count
+    # in one pvpython process and check the actual VTK output against the browser manifest.
+    def test_grouped_live_frame(self):
+        source = simulation_source()
+        collection = source.GetClientSideObject().GetOutputDataObject(0)
+        for i, (name, value) in enumerate((("transform", 2.), ("rankdomain", 3.)), start=2):
+            block = vtkPolyData()
+            block.DeepCopy(collection.GetBlock(1))
+            block.GetPoints().SetPoint(0, value, 0., 0.)
+            collection.SetBlock(i, block)
+            collection.GetMetaData(i).Set(vtkCompositeDataSet.NAME(), name)
+        with TemporaryDirectory() as tmp:
+            (Path(tmp) / "port").write_text("29801")
+            args = ["--live", "ON", "--png", "OFF", "--extracts_output_dir", tmp,
+                    "--extract-every", "1", "--desktop-session", tmp, "--browser-bunches", "0"]
+            with patch.object(catalyst, "get_args", return_value=args), \
+                 patch.object(pv, "PVTrivialProducer", return_value=source), \
+                 patch("vtkmodules.vtkParallelCore.vtkMultiProcessController") as controller:
+                controller.GetGlobalController.return_value.GetNumberOfProcesses.return_value = 3
+                controller.GetGlobalController.return_value.GetLocalProcessId.return_value = 0
+                scene = Scene("browser", particles=True, field=False)
+            self.addCleanup(scene.finalize)
+            scene.update(SimpleNamespace(time=0., cycle=1))
+            description = json.loads((Path(tmp) / "scene.json").read_text())
+            group = pv.FindSource(description["live_group"])
+            frame = group.GetClientSideObject().GetOutputDataObject(0)
+            roles = description["bunches"]["0"]
+            self.assertEqual(frame.GetNumberOfBlocks(), 4)
+            self.assertEqual(set(roles.values()), set(range(4)))
+            self.assertAlmostEqual(frame.GetBlock(roles["particles"]).GetPoint(0)[2], 3.4, places=5)
+            self.assertEqual(frame.GetBlock(roles["transform"]).GetPoint(0)[0], 2.)
+            self.assertEqual(frame.GetBlock(roles["domain"]).GetPoint(0)[0], 3.)
+            self.assertTrue(frame.GetBlock(roles["ranges"]).IsA("vtkPolyData"))
+
     # A Live-only combined scene publishes its filtered source names and both fitted
     # cameras once. Later interactive edits and update cycles leave the handoff intact.
     def test_desktop_scene(self):
@@ -157,6 +260,21 @@ class CameraLayoutTest(TestCase):
             finally:
                 manager.UnRegisterProxy("coprocessing", "Test listener", link)
 
+    # NEVER still starts the real ParaView listener and leaves the simulation running.
+    def test_desktop_without_pause(self):
+        with TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            (session / "pause-at").write_text("NEVER")
+            desktop = LiveDesktop(session)
+            manager = desktop.display.Session.GetSessionProxyManager()
+            link = manager.NewProxy("coprocessing", "LiveInsituLink")
+            manager.RegisterProxy("coprocessing", "Running listener", link)
+            try:
+                self.assertTrue((session / "ready").exists())
+                self.assertEqual(link.GetProperty("SimulationPaused").GetElement(0), 0)
+            finally:
+                manager.UnRegisterProxy("coprocessing", "Running listener", link)
+
     # Exercise the desktop after Live has delivered its two extracts. The combined
     # view colors the field by E_self and applies the camera only on its first frame.
     def test_desktop_field_display(self):
@@ -186,6 +304,30 @@ class CameraLayoutTest(TestCase):
             self.assertEqual(list(view.CameraPosition), [6., 7., 8.])
             self.assertFalse(any(session.rglob("*.png")))
             desktop.display.Session.GetSessionProxyManager().RemoveObserver(desktop.observer)
+
+    # A lattice moving relative to the bunch must stay inside successive SCENE
+    # PNGs, with constant magnification and no changes to the STYLE camera.
+    def test_png_scene_follows_lattice_bounds(self):
+        from opalx_viz.rendering.views import Presentation
+        bunch = pv.Sphere(Center=[0., 0., 0.])
+        lattice = pv.Sphere(Center=[2., 0., 0.])
+        spec = dict(fits=["SCENE", "STYLE"], zooms=[.8, 1.], angles=[[37, 12]]*2,
+                    geometry={}, particles={})
+        with TemporaryDirectory() as tmp:
+            panel = Presentation("Beamline", spec, SimpleNamespace(particles=bunch, overlay=lattice),
+                                 SimpleNamespace(geometry=None, extracts_output_dir=Path(tmp)), 0.,
+                                 dict(name="Beamline", interval=1))
+            self.addCleanup(panel.finalize)
+            panel.update(0.)
+            wide, local = panel.views
+            self.assertAlmostEqual(wide.CameraFocalPoint[0], 1., places=5)
+            angle = wide.CameraViewAngle
+            position = list(local.CameraPosition)
+            lattice.Center = [12., 0., 0.]
+            panel.update(1.)
+            self.assertAlmostEqual(wide.CameraFocalPoint[0], 6., places=5)
+            self.assertAlmostEqual(angle, wide.CameraViewAngle)
+            self.assertEqual(position, list(local.CameraPosition))
 
     # With PNG off, Live must still execute the particle and transformed-geometry
     # filters in a combined field scene when the bunch frame and particle positions move.

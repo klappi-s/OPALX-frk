@@ -1,5 +1,13 @@
 #include "Structure/MeshGenerator.h"
 #include "AbsBeamline/Box.h"
+#include "AbsBeamline/ConstantFocusing.h"
+#include "AbsBeamline/CyclotronSector.h"
+#include "AbsBeamline/Laser.h"
+#include "AbsBeamline/RFCavity.h"
+#include "AbsBeamline/VerticalFFAMagnet.h"
+#include "BeamlineCore/MultipoleRep.h"
+#include "AbsBeamline/VariableRFCavity.h"
+#include <map>
 #include "AbsBeamline/ElementTypeTable.h"
 #include "AbsBeamline/FieldmapElement.h"
 #include "AbsBeamline/Multipole.h"
@@ -139,7 +147,13 @@ void MeshGenerator::setDriftReference(const double minor, const double major) {
     driftMajor_m        = major;
 }
 
-void MeshGenerator::addProbe(const Vector_t<double, 3>& start, const Vector_t<double, 3>& end) {
+void MeshGenerator::addProbe(const Vector_t<double, 3>& start, const Vector_t<double, 3>& end,
+                             const std::string& name) {
+    ElementDescription desc{};
+    desc.name = name;
+    desc.type = "PROBE";
+    desc.designPath = {start, end};
+    descriptions_m.push_back(std::move(desc));
     MeshData mesh;
     mesh.type_m                        = PROBE;
     constexpr double displayHalfHeight = .5;
@@ -354,13 +368,15 @@ void MeshGenerator::describe(const ElementBase& element) {
         desc.transverseKind = "rectangular";
         desc.semiX          = box->getHalfWidth();
         desc.semiY          = box->getHalfHeight();
-    } else if (element.getType() == ElementType::SOLENOID) {
-        // Solenoids draw their support envelope, not their bore aperture.
+    } else if (element.getType() == ElementType::SOLENOID
+               || element.getType() == ElementType::FIELDMAP) {
+        // Both models can supply a transverse field envelope without a finite aperture.
         double minor = 0.0;
         double major = 0.0;
         if (getTransverseSupport(element, minor, major)) {
             desc.hasTransverse  = true;
-            desc.transverseKind = "elliptical";
+            desc.transverseKind =
+                element.getType() == ElementType::FIELDMAP ? "rectangular" : "elliptical";
             desc.semiX          = major;
             desc.semiY          = minor;
         }
@@ -381,7 +397,29 @@ void MeshGenerator::describe(const ElementBase& element) {
     if (element.getType() == ElementType::MULTIPOLE) {
         const auto* multipole = dynamic_cast<const Multipole*>(&element);
         if (multipole != nullptr) {
+            const auto* rep = dynamic_cast<const MultipoleRep*>(multipole);
+            if (rep && rep->getFamily() == MultipoleRep::Family::Quadrupole) {
+                desc.type = "QUADRUPOLE";
+            }
             desc.multipoleOrder = multipole->getMaxNormalComponentIndex();
+            const auto count = std::max(multipole->getMaxNormalComponentIndex(),
+                                        multipole->getMaxSkewComponentIndex());
+            unsigned active = 0;
+            for (size_t i = 0; i < count; ++i) {
+                const double normal = multipole->getNormalComponent(i);
+                const double skew   = multipole->getSkewComponent(i);
+                if (normal != 0 || skew != 0) {
+                    desc.display["order_" + std::to_string(i + 1)] = normal;
+                    if (skew != 0) {
+                        desc.display["skew_" + std::to_string(i + 1)] = skew;
+                    }
+                    ++active;
+                    desc.display["pure_order"] = i + 1;
+                }
+            }
+            if (active != 1) {
+                desc.display["pure_order"] = 0;
+            }
         }
     }
 
@@ -389,11 +427,19 @@ void MeshGenerator::describe(const ElementBase& element) {
         const auto* multipoleT = dynamic_cast<const MultipoleT*>(&element);
         if (multipoleT != nullptr) {
             const auto& profile = multipoleT->getTransProfile();
-            for (int i = static_cast<int>(profile.size()) - 1; i >= 0; --i) {
+            unsigned active = 0;
+            for (size_t i = 0; i < profile.size(); ++i) {
                 if (profile[i] != 0.0) {
                     desc.multipoleOrder = i + 1;
-                    break;
+                    desc.display["order_" + std::to_string(i + 1)] = profile[i];
+                    ++active;
                 }
+            }
+            desc.display["pure_order"] = active == 1 ? desc.multipoleOrder : 0;
+            desc.display["rotation"]   = multipoleT->getRotation();
+            desc.display["entrance"]   = multipoleT->getEntranceAngle();
+            if (multipoleT->getBendAngle() != 0.0) {
+                desc.designPath = element.getGeometry().getDesignPath(64);
             }
         }
     }
@@ -403,7 +449,42 @@ void MeshGenerator::describe(const ElementBase& element) {
         desc.designPath = element.getGeometry().getDesignPath(64);
     }
 
-    descriptions_m.push_back(desc);
+    if (const auto* magnet = dynamic_cast<const ScalingFFAMagnet*>(&element)) {
+        desc.type = "SCALINGFFAMAGNET";
+        // Use the same signed geometry as the standalone mesh, keeping the beam path open.
+        desc.displaySurface = getScalingFFA(*magnet, false);
+    } else if (const auto* rf = dynamic_cast<const VariableRFCavity*>(&element)) {
+        desc.type = "VARIABLE_RF_CAVITY";
+        desc.hasTransverse = true;
+        desc.transverseKind = "rectangular";
+        desc.semiX = rf->getWidth() / 2;
+        desc.semiY = rf->getHeight() / 2;
+        desc.length = rf->getLength();
+    }
+    // These descriptors expose scalar bounds without copying field maps to the host.
+    if (const auto* sector = dynamic_cast<const CyclotronSector*>(&element);
+        sector && desc.length > 0) {
+        const auto field = sector->deviceField();
+        desc.type = "CYCLOTRONSECTOR";
+        desc.display = {{"r_min", field.rmin}, {"r_max", field.rmin + (field.nr - 1) * field.dr},
+                        {"radius", field.radius}, {"angle", field.angle},
+                        {"y_min", field.vmin}, {"y_max", field.vmax}};
+    } else if (const auto* cavity = dynamic_cast<const RFCavity*>(&element);
+               cavity && cavity->isCyclotronGap()) {
+        const auto gap = cavity->deviceGap();
+        desc.display = {{"gap_min", gap.minimum}, {"gap_max", gap.maximum}};
+    } else if (const auto* vertical = dynamic_cast<const VerticalFFAMagnet*>(&element)) {
+        desc.type = "VERTICALFFAMAGNET";
+        desc.display = {{"width", vertical->getWidth()}, {"y_min", -vertical->getNegativeVerticalExtent()},
+                        {"y_max", vertical->getPositiveVerticalExtent()}};
+    } else if (const auto* focus = dynamic_cast<const ConstantFocusing*>(&element)) {
+        desc.display["radius"] = focus->getRadius();
+    } else if (const auto* laser = dynamic_cast<const Laser*>(&element)) {
+        const auto& direction = laser->getDirection();
+        desc.display = {{"waist_x", laser->getWaistX()}, {"waist_y", laser->getWaistY()},
+                        {"lab_dx", direction(0)}, {"lab_dy", direction(1)}, {"lab_dz", direction(2)}};
+    }
+    descriptions_m.push_back(std::move(desc));
 }
 
 bool MeshGenerator::writeDescriptions(const std::string& fname) const {
@@ -424,12 +505,31 @@ bool MeshGenerator::writeDescriptions(const std::string& fname) const {
     }
     out << "  \"elements\": [\n";
 
+    std::map<std::string, size_t> occurrences;
     for (size_t e = 0; e < descriptions_m.size(); ++e) {
         const ElementDescription& desc = descriptions_m[e];
 
         out << "    {\n";
         out << "      \"name\": \"" << jsonEscape(desc.name) << "\",\n";
         out << "      \"type\": \"" << jsonEscape(desc.type) << "\",\n";
+        out << "      \"placement_id\": \"" << jsonEscape(desc.name) << "["
+            << ++occurrences[desc.name] << "]\",\n";
+        if (!desc.displaySurface.triangles_m.empty()) {
+            const auto writeTriples = [&](const auto& triples) {
+                out << "[";
+                for (size_t i = 0; i < triples.size(); ++i) {
+                    const auto& v = triples[i];
+                    if (i) out << ",";
+                    out << "[" << v(0) << "," << v(1) << "," << v(2) << "]";
+                }
+                out << "]";
+            };
+            out << "      \"surface\": {\"vertices\": ";
+            writeTriples(desc.displaySurface.vertices_m);
+            out << ", \"triangles\": ";
+            writeTriples(desc.displaySurface.triangles_m);
+            out << "},\n";
+        }
         out << "      \"length\": " << desc.length << ",\n";
         out << "      \"position\": [" << desc.position(0) << ", " << desc.position(1) << ", "
             << desc.position(2) << "],\n";
@@ -449,6 +549,16 @@ bool MeshGenerator::writeDescriptions(const std::string& fname) const {
         }
 
         out << "      \"multipole_order\": " << desc.multipoleOrder;
+        if (!desc.display.empty()) {
+            out << ",\n      \"display\": {";
+            const char* separator = "";
+            for (const auto& [key, value] : desc.display) {
+                if (!std::isfinite(value)) continue;
+                out << separator << "\"" << key << "\": " << value;
+                separator = ", ";
+            }
+            out << "}";
+        }
         if (!desc.designPath.empty()) {
             out << ",\n      \"design_path\": [\n";
             for (size_t i = 0; i < desc.designPath.size(); ++i) {
@@ -1632,7 +1742,7 @@ MeshData MeshGenerator::getSBend(
     return mesh;
 }
 
-MeshData MeshGenerator::getScalingFFA(const ScalingFFAMagnet& magnet) {
+MeshData MeshGenerator::getScalingFFA(const ScalingFFAMagnet& magnet, bool closeEnds) {
     const auto c        = magnet.getConfig();
     const double radius = std::abs(c.r0_m);
     const double length = magnet.getGeometry().getArcLength();
@@ -1695,6 +1805,7 @@ MeshData MeshGenerator::getScalingFFA(const ScalingFFAMagnet& magnet) {
             quad(index(r, a, 1), index(r + 1, a, 1), index(r + 1, a + 1, 1), index(r, a + 1, 1));
             quad(index(r, a, 0), index(r, a + 1, 0), index(r + 1, a + 1, 0), index(r + 1, a, 0));
         }
+        if (!closeEnds) continue;
         quad(index(r, 0, 0), index(r + 1, 0, 0), index(r + 1, 0, 1), index(r, 0, 1));
         quad(index(r, angular, 0), index(r, angular, 1), index(r + 1, angular, 1),
              index(r + 1, angular, 0));

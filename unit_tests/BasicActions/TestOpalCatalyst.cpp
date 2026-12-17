@@ -1,11 +1,13 @@
 // Check deck-controlled Catalyst settings through OPALX's real command parser.
 #include <gtest/gtest.h>
+#include <memory>
 #include <sstream>
 
 #include "AbstractObjects/OpalData.h"
 #include "BasicActions/OpalCatalyst.h"
 #include "Ippl.h"
 #include "OpalParser/OpalParser.h"
+#include "OpalParser/Statement.h"
 #include "OpalParser/StringStream.h"
 #include "Utilities/OpalException.h"
 
@@ -17,6 +19,7 @@ namespace {
         void SetUp() override {
             gmsg = new Inform("", output_m, INFORM_ALL_NODES);
             OpalData::getInstance()->create(new OpalCatalyst());
+            OpalData::getInstance()->create(new OpalCatalystPng());
         }
         void TearDown() override {
             OpalData::deleteInstance();
@@ -29,40 +32,97 @@ namespace {
     };
 }
 
+// The master switch alone and PNG-only commands must leave the Live viewer off.
+TEST_F(CatalystDeckTest, OutputsAreOptIn) {
+    const auto& config = OpalCatalyst::settings();
+    EXPECT_EQ(config.liveMode, "OFF");
+    EXPECT_FALSE(config.liveEnabled());
+    EXPECT_FALSE(config.png);
+#ifdef IPPL_ENABLE_CATALYST
+    OpalCatalyst::setEnabled(true);
+    EXPECT_FALSE(config.liveEnabled());
+    EXPECT_FALSE(config.png);
+#endif
+    run("CATALYST, PNG=TRUE;");
+    EXPECT_TRUE(config.png);
+    EXPECT_FALSE(config.liveEnabled());
+    run("CATALYST, PNG={};");
+    EXPECT_FALSE(config.png);
+    EXPECT_FALSE(config.liveEnabled());
+}
+
+// Only an explicit mode change replaces the viewer. OFF preserves the PNG selection and cadence.
+TEST_F(CatalystDeckTest, ReplacesLiveModeIndependentlyOfPng) {
+    const auto& config = OpalCatalyst::settings();
+    run(R"(CATALYST, LIVE_MODE="MANUAL";)");
+    EXPECT_EQ(config.liveMode, "MANUAL");
+    EXPECT_TRUE(config.liveEnabled());
+    EXPECT_FALSE(config.png);
+    run(R"(CATALYST, LIVE_MODE="DESKTOP"; CATALYST, PNG=TRUE, EXTRACT_EVERY=3;)");
+    EXPECT_EQ(config.liveMode, "DESKTOP");
+    EXPECT_TRUE(config.liveEnabled());
+    run(R"(CATALYST, LIVE_MODE="off"; CATALYST, LIVE_EVERY=5;)");
+    EXPECT_EQ(config.liveMode, "OFF");
+    EXPECT_FALSE(config.liveEnabled());
+    EXPECT_TRUE(config.png);
+    EXPECT_TRUE(config.pngDue(3));
+    EXPECT_FALSE(config.pngDue(5));
+    run(R"(CATALYST, LIVE_MODE="TRAME";)");
+    EXPECT_TRUE(config.liveEnabled());
+    EXPECT_EQ(config.liveMode, "TRAME");
+    EXPECT_EQ(config.liveEvery, 5);
+    EXPECT_TRUE(config.png);
+}
+
+// Reject removed switches and unknown modes without changing the current configuration.
+// Parse each statement directly because the top-level run loop aborts MPI on a syntax error.
+TEST_F(CatalystDeckTest, RejectsLegacySwitchesAndInvalidModes) {
+    run(R"(CATALYST, LIVE_MODE="MANUAL";)");
+    for (const auto* line : {"CATALYST, LIVE=TRUE;", "CATALYST, PARAVIEW_AUTOSTART=TRUE;",
+                            R"(CATALYST, LIVE_MODE="UNKNOWN";)"}) {
+        StringStream input(line);
+        std::unique_ptr<Statement> statement(parser_m.readStatement(&input));
+        ASSERT_TRUE(statement);
+        EXPECT_THROW(parser_m.parse(*statement), OpalException) << line;
+        EXPECT_EQ(OpalCatalyst::settings().liveMode, "MANUAL");
+    }
+}
+
 // Omitted settings keep their defaults. Repeated commands only update specified values.
 TEST_F(CatalystDeckTest, RetainsOutputSettings) {
     EXPECT_FALSE(OpalCatalyst::settings().enabled.has_value());
-    run("CATALYST, LIVE=FALSE, PNG=TRUE, GEOMETRY=TRUE; CATALYST, EXTRACT_EVERY=3;");
+    run("CATALYST, PNG=TRUE, GEOMETRY=TRUE; CATALYST, EXTRACT_EVERY=3;");
     const auto& config = OpalCatalyst::settings();
     EXPECT_EQ(config.enabled, false);
-    EXPECT_FALSE(config.live);
+    EXPECT_FALSE(config.liveEnabled());
     EXPECT_TRUE(config.png);
     EXPECT_TRUE(std::get<bool>(config.geometry));
     EXPECT_EQ(config.extractEvery, 3);
 }
 
-// Autostart is opt-in. Repeated commands retain it until explicitly disabled.
-TEST_F(CatalystDeckTest, RetainsDesktopAutostart) {
-    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "MANUAL");
-    run("CATALYST, PARAVIEW_AUTOSTART=TRUE; CATALYST, PNG=FALSE;");
-    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "DESKTOP");
-    EXPECT_TRUE(OpalCatalyst::settings().live);
-    run("CATALYST, PARAVIEW_AUTOSTART=FALSE;");
-    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "MANUAL");
+// A pause choice survives subsequent commands. Unknown choices fail during parsing.
+TEST_F(CatalystDeckTest, SelectsInitialPause) {
+    EXPECT_TRUE(OpalCatalyst::settings().pauseAt.empty());
+    run(R"(CATALYST, LIVE_MODE="TRAME", PAUSE_AT="start";)");
+    EXPECT_EQ(OpalCatalyst::settings().pauseAt, "START");
+    run(R"(CATALYST, PAUSE_AT="after_emission"; CATALYST, LIVE_EVERY=7;)");
+    EXPECT_EQ(OpalCatalyst::settings().pauseAt, "AFTER_EMISSION");
+    run(R"(CATALYST, PAUSE_AT="NEVER";)");
+    EXPECT_EQ(OpalCatalyst::settings().pauseAt, "NEVER");
+    EXPECT_THROW(run(R"(CATALYST, PAUSE_AT="BAD";)"), OpalException);
 }
 
-// Hosted modes use an independent service port and validate explicit desktop aliases.
+// Hosted modes accept case-insensitive names and validate the port and wait time.
 TEST_F(CatalystDeckTest, ConfiguresHostedLive) {
     run(R"(CATALYST, LIVE_MODE="trame", SERVICE_PORT=8080, WAIT_FOR_CLIENT=15;)");
-    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "TRAME");
+    EXPECT_EQ(OpalCatalyst::settings().liveMode, "TRAME");
+    EXPECT_TRUE(OpalCatalyst::settings().liveEnabled());
     EXPECT_EQ(OpalCatalyst::settings().servicePort, 8080);
     EXPECT_EQ(OpalCatalyst::settings().waitForClient, 15);
-    EXPECT_THROW(run("CATALYST, PARAVIEW_AUTOSTART=TRUE;"), OpalException);
     EXPECT_THROW(run("CATALYST, SERVICE_PORT=65536;"), OpalException);
     EXPECT_THROW(run("CATALYST, WAIT_FOR_CLIENT=-1;"), OpalException);
-    EXPECT_THROW(run(R"(CATALYST, LIVE_MODE="UNKNOWN";)"), OpalException);
     run(R"(CATALYST, LIVE_MODE="PVSERVER";)");
-    EXPECT_EQ(OpalCatalyst::settings().liveMode(), "PVSERVER");
+    EXPECT_EQ(OpalCatalyst::settings().liveMode, "PVSERVER");
 }
 
 // The ten default diagnostics follow the browser order. Explicit lists accept the native
@@ -84,6 +144,14 @@ TEST_F(CatalystDeckTest, ConfiguresBrowserDiagnostics) {
     EXPECT_THROW(run("CATALYST, DIAGNOSTICS_EVERY=1.5;"), OpalException);
     run("CATALYST, DIAGNOSTICS={};");
     EXPECT_TRUE(OpalCatalyst::settings().diagnostics.empty());
+}
+
+// Omission selects automatic generation. A later command must preserve an explicit opt-out.
+TEST_F(CatalystDeckTest, GeometryDefaultsToAutomatic) {
+    run(R"(CATALYST, VISUAL_PRESET="default";)");
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(OpalCatalyst::settings().geometry));
+    run("CATALYST, GEOMETRY=FALSE; CATALYST, PNG=TRUE;");
+    EXPECT_FALSE(std::get<bool>(OpalCatalyst::settings().geometry));
 }
 
 // A quoted word resembling a boolean is a case-sensitive model path.
@@ -167,6 +235,55 @@ TEST_F(CatalystDeckTest, ReplacesAndClearsSteeringSelectors) {
     EXPECT_THROW(run(R"(CATALYST, STEER={"GUN->VOLT",};)"), OpalException);
     run("CATALYST, STEER={};");
     EXPECT_TRUE(OpalCatalyst::settings().steer.empty());
+}
+
+// Named PNG sequences share the global step but can override the interval independently.
+TEST_F(CatalystDeckTest, NamedImages) {
+    run(R"(A: CATALYST_PNG, VISUAL_PRESET="default";)"
+        R"(B: CATALYST_PNG, PARTICLES="yellow-points", EXTRACT_EVERY=3;)"
+        R"(CATALYST, PNG={A,B}, LIVE_MODE="TRAME", EXTRACT_EVERY=2;)"
+        R"(CATALYST, TRAME_FEATURES="simple";)");
+    const auto& config = OpalCatalyst::settings();
+    ASSERT_EQ(config.pngOutputs.size(), 2u);
+    EXPECT_TRUE(config.pngDue(2));
+    EXPECT_TRUE(config.pngDue(3));
+    EXPECT_FALSE(config.pngDue(5));
+    EXPECT_EQ(config.trameFeatures, "simple");
+    run("CATALYST, PNG={};");
+    EXPECT_FALSE(config.png);
+    EXPECT_TRUE(config.liveEnabled());
+    EXPECT_TRUE(config.pngOutputs.empty());
+    run("CATALYST, PNG={B};");
+    EXPECT_FALSE(config.pngDue(2));
+    run("CATALYST, PNG=FALSE;");
+    EXPECT_TRUE(config.pngOutputs.empty());
+    run("CATALYST, PNG=(1 < 2);");
+    EXPECT_TRUE(config.pngDue(2));
+}
+
+// A missing name, non-PNG object or duplicate must fail before opening any output file.
+TEST_F(CatalystDeckTest, InvalidOutputSelection) {
+    run("A: CATALYST_PNG;");
+    EXPECT_THROW(run("CATALYST, PNG={A,A};"), OpalException);
+    EXPECT_THROW(run("CATALYST, PNG={UNKNOWN};"), OpalException);
+    EXPECT_THROW(run("CATALYST, PNG={CATALYST};"), OpalException);
+}
+
+// Switching the Live clock leaves both PNG cadence and diagnostic sampling unchanged.
+TEST_F(CatalystDeckTest, IndependentLiveCadence) {
+    run("CATALYST, LIVE_EVERY=5, EXTRACT_EVERY=7, DIAGNOSTICS_EVERY=11;");
+    const auto& config = OpalCatalyst::settings();
+    EXPECT_EQ(config.liveEvery, 5);
+    run("CATALYST, LIVE_INTERVAL_PS=0.5;");
+    EXPECT_EQ(config.liveEvery, 1);
+    EXPECT_DOUBLE_EQ(config.liveIntervalPs, .5);
+    EXPECT_EQ(config.extractEvery, 7);
+    EXPECT_EQ(config.diagnosticsEvery, 11);
+    run("CATALYST, LIVE_EVERY=8;");
+    EXPECT_DOUBLE_EQ(config.liveIntervalPs, 0.);
+    EXPECT_THROW(run("CATALYST, LIVE_EVERY=1, LIVE_INTERVAL_PS=2;"), OpalException);
+    EXPECT_THROW(run("CATALYST, LIVE_EVERY=0.5;"), OpalException);
+    EXPECT_THROW(run("CATALYST, LIVE_INTERVAL_PS=0;"), OpalException);
 }
 
 int main(int argc, char** argv) {

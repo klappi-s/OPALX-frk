@@ -4,6 +4,7 @@ set (_SRCS
     Echo.cpp
     Help.cpp
     OpalCatalyst.cpp
+    OpalCatalystPng.cpp
     Option.cpp
     Select.cpp
     Stop.cpp
@@ -20,6 +21,7 @@ set (HDRS
     Echo.h
     Help.h
     OpalCatalyst.h
+    OpalCatalystPng.h
     Option.h
     PSystem.h
     Quit.h

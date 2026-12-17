@@ -13,17 +13,23 @@
 OpalCatalyst::OpalCatalyst() : Action(SIZE, "CATALYST", "Configure the OPALX Catalyst scene.") {
     itsAttr[PIPELINE] = Attributes::makeString("PIPELINE", "Installed style or pipeline folder.");
     itsAttr[STEER] = Attributes::makeTokenList("STEER", "List of quoted occurrence->attribute selectors.");
-    itsAttr[LIVE] = Attributes::makeBool("LIVE", "Enable the Catalyst Live connection.");
-    itsAttr[PARAVIEW_AUTOSTART] = Attributes::makeBool(
-            "PARAVIEW_AUTOSTART", "Open a local ParaView Live desktop with the selected scene.");
     itsAttr[DIAGNOSTICS] = Attributes::makeTokenList("DIAGNOSTICS", "Per-bunch observables to publish to the browser.");
     itsAttr[DIAGNOSTICS_EVERY] = Attributes::makeReal("DIAGNOSTICS_EVERY", "Completed tracking steps between browser diagnostic samples.");
-    itsAttr[LIVE_MODE] = Attributes::makeUpperCaseString("LIVE_MODE", "MANUAL, DESKTOP, PVSERVER or TRAME.");
+    itsAttr[LIVE_MODE] = Attributes::makePredefinedString(
+            "LIVE_MODE", "Select the Live viewer. Defaults to OFF.",
+            {"OFF", "MANUAL", "DESKTOP", "PVSERVER", "TRAME"});
+    itsAttr[PAUSE_AT] = Attributes::makeUpperCaseString(
+        "PAUSE_AT", "Initial desktop or trame pause: START, AFTER_EMISSION or NEVER.");
     itsAttr[SERVICE_PORT] = Attributes::makeReal("SERVICE_PORT", "Local port for the hosted service. Zero selects a free port.");
     itsAttr[WAIT_FOR_CLIENT] = Attributes::makeReal("WAIT_FOR_CLIENT", "Maximum seconds to wait for the first hosted client.");
-    itsAttr[PNG] = Attributes::makeBool("PNG", "Write images of the selected scene.");
+    itsAttr[PNG] = OpalCatalystPng::selection();
+    itsAttr[VISUAL_PRESET] = Attributes::makeString("VISUAL_PRESET", "Initial visual preset for Live and default PNG.");
+    itsAttr[TRAME_FEATURES] = Attributes::makeString("TRAME_FEATURES", "simple, default, advanced, or a feature list file.");
+    itsAttr[GEOMETRY_HINTS] = Attributes::makeString("GEOMETRY_HINTS", "Optional placement groups for generated geometry.");
+    itsAttr[LIVE_EVERY] = Attributes::makeReal("LIVE_EVERY", "Live interval in steps.");
+    itsAttr[LIVE_INTERVAL_PS] = Attributes::makeReal("LIVE_INTERVAL_PS", "Live interval in picoseconds.");
     itsAttr[EXTRACT_EVERY] = Attributes::makeReal("EXTRACT_EVERY", "PNG interval in global steps.");
-    itsAttr[GEOMETRY] = Attributes::makeTokenList("GEOMETRY", "TRUE, FALSE or a quoted VTM path.");
+    itsAttr[GEOMETRY] = Attributes::makeTokenList("GEOMETRY", "Omit for automatic selection, or specify TRUE, FALSE or a quoted VTM path.");
     itsAttr[CAMERA_FIT] = Attributes::makeUpperCaseStringArray(
             "CAMERA_FIT", "Initial camera fit for each view, STYLE or SCENE, left to right.");
     itsAttr[CAMERA_ANGLE] = Attributes::makeRealArray(
@@ -80,25 +86,24 @@ void OpalCatalyst::Settings::appendCameraArguments(std::vector<std::string>& arg
     }
 }
 
-std::string OpalCatalyst::Settings::liveMode() const {
-    const auto mode = selectedMode.value_or(desktopSetting.value_or(false) ? "DESKTOP" : "MANUAL");
-    if (mode != "MANUAL" && mode != "DESKTOP" && mode != "PVSERVER" && mode != "TRAME") {
-        throw OpalException("CATALYST", "LIVE_MODE expects MANUAL, DESKTOP, PVSERVER or TRAME.");
-    }
-    if (selectedMode && desktopSetting && mode != (*desktopSetting ? "DESKTOP" : "MANUAL")) {
-        throw OpalException("CATALYST", "LIVE_MODE conflicts with PARAVIEW_AUTOSTART.");
-    }
-    return mode;
+bool OpalCatalyst::Settings::pngDue(unsigned long long step) const {
+    if (!png) return false;
+    if (pngOutputs.empty()) return step % extractEvery == 0;
+    return std::ranges::any_of(pngOutputs, [&](const auto& output) {
+        return step % (output.interval ? output.interval : extractEvery) == 0;
+    });
 }
 
 void OpalCatalyst::execute() {
     auto next = settings();
     if (!next.enabled.has_value()) next.enabled = false;
     if (itsAttr[PIPELINE]) next.pipeline = Attributes::getString(itsAttr[PIPELINE]);
-    if (itsAttr[LIVE]) next.live = Attributes::getBool(itsAttr[LIVE]);
-    if (itsAttr[PARAVIEW_AUTOSTART]) next.desktopSetting = Attributes::getBool(itsAttr[PARAVIEW_AUTOSTART]);
-    if (itsAttr[LIVE_MODE]) next.selectedMode = Attributes::getString(itsAttr[LIVE_MODE]);
-    next.liveMode();
+    if (itsAttr[LIVE_MODE]) next.liveMode = Attributes::getString(itsAttr[LIVE_MODE]);
+    if (itsAttr[PAUSE_AT]) {
+        next.pauseAt = Attributes::getString(itsAttr[PAUSE_AT]);
+        if (next.pauseAt != "START" && next.pauseAt != "AFTER_EMISSION" && next.pauseAt != "NEVER")
+            throw OpalException("CATALYST", "PAUSE_AT expects START, AFTER_EMISSION or NEVER.");
+    }
     auto integerOption = [&](auto index, int maximum, int& value) {
         if (!itsAttr[index]) return;
         const auto input = Attributes::getReal(itsAttr[index]);
@@ -161,7 +166,28 @@ void OpalCatalyst::execute() {
             tokens.pop_front();
         }
     }
-    if (itsAttr[PNG]) next.png = Attributes::getBool(itsAttr[PNG]);
+    if (itsAttr[PNG]) {
+        next.png = Attributes::getBool(itsAttr[PNG]);
+        next.pngOutputs = OpalCatalystPng::selected(itsAttr[PNG]);
+    }
+    if (itsAttr[VISUAL_PRESET]) next.visualPreset = Attributes::getString(itsAttr[VISUAL_PRESET]);
+    if (itsAttr[TRAME_FEATURES]) next.trameFeatures = Attributes::getString(itsAttr[TRAME_FEATURES]);
+    if (itsAttr[GEOMETRY_HINTS]) next.geometryHints = Attributes::getString(itsAttr[GEOMETRY_HINTS]);
+    if (itsAttr[LIVE_EVERY] && itsAttr[LIVE_INTERVAL_PS])
+        throw OpalException("CATALYST", "Choose either LIVE_EVERY or LIVE_INTERVAL_PS.");
+    if (itsAttr[LIVE_EVERY]) {
+        const double interval = Attributes::getReal(itsAttr[LIVE_EVERY]);
+        if (!(interval >= 1 && interval <= std::numeric_limits<int>::max()) || interval != std::floor(interval))
+            throw OpalException("CATALYST", "LIVE_EVERY must be a positive integer.");
+        next.liveEvery = static_cast<int>(interval);
+        next.liveIntervalPs = 0.;
+    }
+    if (itsAttr[LIVE_INTERVAL_PS]) {
+        next.liveIntervalPs = Attributes::getReal(itsAttr[LIVE_INTERVAL_PS]);
+        if (!std::isfinite(next.liveIntervalPs) || next.liveIntervalPs * 1.e-12 <= 0.)
+            throw OpalException("CATALYST", "LIVE_INTERVAL_PS must be positive.");
+        next.liveEvery = 1;
+    }
     if (itsAttr[EXTRACT_EVERY]) {
         const double interval = Attributes::getReal(itsAttr[EXTRACT_EVERY]);
         if (!(interval >= 1 && interval <= std::numeric_limits<int>::max())

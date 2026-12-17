@@ -9,6 +9,7 @@
 #include "Physics/Units.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <format>
 #include <iomanip>
@@ -30,10 +31,16 @@ extern char** environ;
 namespace fs = std::filesystem;
 
 namespace {
+    // CUDA device lambdas cannot capture a view of a function-local type.
+    struct CatalystLoss {
+        ippl::Vector<double, 3> position;
+        std::int64_t id;
+    };
+
     fs::path resourceDirectory() {
         const auto installed = fs::path(Util::executablePath()).parent_path()
                              / OPALX_CATALYST_RELATIVE_DIR;
-        if (fs::is_regular_file(installed / "prepare_geometry.py")) return installed;
+        if (fs::is_regular_file(installed / "opalx_viz/geometry/prepare_geometry.py")) return installed;
         return OPALX_CATALYST_BUILD_DIR;
     }
 
@@ -118,10 +125,15 @@ void opalx::CatalystService::start(const std::string& directory, bool steering) 
     if (ippl::Comm->rank() == 0) {
         try {
             const auto& settings = OpalCatalyst::settings();
-            const auto mode = settings.liveMode();
+            const auto& mode = settings.liveMode;
             const bool desktop = mode == "DESKTOP";
+            if (!settings.pauseAt.empty()) {
+                std::ofstream pause(fs::path(directory) / "pause-at");
+                if (!(pause << settings.pauseAt << std::endl))
+                    throw std::runtime_error("Cannot write the initial Live pause setting.");
+            }
             std::vector<std::string> arguments{"python3",
-                (resourceDirectory() / (desktop ? "start_desktop.py" : "host_service.py")).string(), directory};
+                (resourceDirectory() / "opalx_viz" / (desktop ? "desktop/start_desktop.py" : "live/host_service.py")).string(), directory};
             if (!desktop) {
                 arguments.insert(arguments.end(), {mode, std::to_string(settings.servicePort),
                     std::to_string(settings.waitForClient), std::to_string(getpid())});
@@ -155,6 +167,14 @@ void opalx::CatalystService::start(const std::string& directory, bool steering) 
     checkCatalystSetup(error);
 }
 
+// In mixed Live/PNG runs Catalyst may already be rendering images during emission.
+void opalx::signalCatalystEmissionDone(const std::string& session) {
+    std::string error;
+    if (ippl::Comm->rank() == 0 && !std::ofstream(fs::path(session) / "emission-done"))
+        error = "Cannot signal emission completion to Catalyst.";
+    checkCatalystSetup(error);
+}
+
 void opalx::recordCatalystLosses(const std::string& session, unsigned long long step,
                                  size_t bunch, ParticleContainer_t& particles) {
     const auto invalid = particles.InvalidMask.getView();
@@ -164,13 +184,9 @@ void opalx::recordCatalystLosses(const std::string& session, unsigned long long 
         KOKKOS_LAMBDA(size_type i, size_type& sum) { sum += invalid(i) ? 1 : 0; }, lost);
     std::string error;
     if (lost) {
-        struct Loss {
-            ippl::Vector<double, 3> position;
-            std::int64_t id;
-        };
         const auto positions = particles.R.getView();
         const auto ids = particles.ID.getView();
-        Kokkos::View<Loss*> events("Catalyst::losses", lost);
+        Kokkos::View<CatalystLoss*> events("Catalyst::losses", lost);
         Kokkos::parallel_scan("Catalyst::packLosses", count,
             KOKKOS_LAMBDA(size_type i, size_type& offset, bool final) {
                 if (invalid(i)) {
@@ -272,52 +288,98 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
     auto* opal = OpalData::getInstance();
     CatalystScene scene;
     std::string error;
-    fs::path geometry;
+    fs::path geometry, config;
+    // Rank zero resolves the union of the active views once, before any conversion.
+    std::array<int, 2> requirements{};  // self-field mesh, lattice
     try {
         const auto resources = resourceDirectory();
         const auto inputDir = fs::absolute(opal->getInputFn()).parent_path();
         auto folder = inputDir / settings.pipeline;
-        if (!settings.pipeline.has_parent_path() && !fs::exists(folder))
-            folder = resources / "profiles" / settings.pipeline;
+        const bool builtin = !settings.pipeline.has_parent_path() && !fs::exists(folder)
+            && (settings.pipeline == "particles" || settings.pipeline == "field-slice"
+                || settings.pipeline == "particles-and-field-slice");
+        if (settings.liveEnabled() && !settings.pauseAt.empty() &&
+            (!builtin || (settings.liveMode != "DESKTOP" && settings.liveMode != "TRAME")))
+            throw std::runtime_error("PAUSE_AT requires a built-in DESKTOP or TRAME Live pipeline.");
+        if (!builtin && (!settings.visualPreset.empty() || !settings.pngOutputs.empty()
+                         || (settings.liveEnabled() && settings.trameFeatures != "default")))
+            throw std::runtime_error("Custom pipeline folders must manage their own presets, features and PNGs.");
         auto& pipeline = scene.pipeline;
-        pipeline.script = folder / "pipeline.py";
+        pipeline.script = (builtin ? resources : folder) / "pipeline.py";
         if (!fs::is_regular_file(pipeline.script))
             throw std::runtime_error("Missing pipeline entry point: " + pipeline.script.string());
-        scene.needsSelfField = fs::is_regular_file(folder / "requires-self-field");
+        scene.needsSelfField = !builtin && fs::is_regular_file(folder / "requires-self-field");
         if (scene.needsSelfField && !hasSelfField) {
             throw OpalException("CATALYST", "The selected style needs E_self from an active Cartesian PIC3D solver. "
                                             "Use PIPELINE=\"particles\" for tracking without space charge.");
         }
         pipeline.outputDirectory = fs::absolute(opal->getAuxiliaryOutputDirectory()) / "catalyst";
-        pipeline.live = settings.live;
+        pipeline.live = settings.liveEnabled();
         pipeline.png = settings.png;
         pipeline.arguments = {"--extract-every", std::to_string(settings.extractEvery)};
+        if (pipeline.live && settings.liveEvery > 1)
+            pipeline.arguments.push_back("--live-every=" + std::to_string(settings.liveEvery));
         settings.appendCameraArguments(pipeline.arguments);
         const auto custom = std::get_if<fs::path>(&settings.geometry);
-        const bool generate = !custom && std::get<bool>(settings.geometry);
-        if (custom) geometry = inputDir / *custom;
-        if (generate) {
+        const auto requested = std::get_if<bool>(&settings.geometry);
+        if (custom) {
+            if (!settings.geometryHints.empty())
+                throw std::runtime_error("GEOMETRY_HINTS applies only to generated geometry.");
+            geometry = inputDir / *custom;
+        } else if (requested ? *requested : builtin) {
             auto name = fs::path(opal->getInputBasename()).filename().string();
             geometry = pipeline.outputDirectory / (name + "_ElementPositions.vtm");
         }
 
+        if (builtin) {
+            config = pipeline.outputDirectory / "visualization.json";
+            pipeline.arguments.insert(pipeline.arguments.end(), {"--visual-config", config.string()});
+        }
         if (ippl::Comm->rank() == 0) {
+            if (builtin) {
+                fs::create_directories(pipeline.outputDirectory);
+                std::vector<std::string> args{"python3", (resources / "opalx_viz/config.py").string(),
+                    "--deck", inputDir.string(), "--destination", config.string(),
+                    "--pipeline", settings.pipeline.string(), "--features", settings.trameFeatures,
+                    "--interval", std::to_string(settings.extractEvery)};
+                if (pipeline.live) args.push_back("--live");
+                if (settings.png) args.push_back("--png");
+                if (settings.liveMode == "TRAME") args.push_back("--trame");
+                if (hasSelfField) args.push_back("--mesh");
+                if (custom || requested)
+                    args.push_back(geometry.empty() ? "--no-geometry" : "--geometry");
+                if (!settings.visualPreset.empty()) args.push_back("--preset=" + settings.visualPreset);
+                settings.appendCameraArguments(args);
+                for (const auto& image : settings.pngOutputs) {
+                    const auto interval = image.interval ? image.interval : settings.extractEvery;
+                    args.insert(args.end(), {"--output", image.name, std::to_string(interval)});
+                    args.insert(args.end(), image.options.begin(), image.options.end());
+                }
+                runPython(std::move(args), "Visualization configuration");
+                std::ifstream flags(pipeline.outputDirectory / "scene-requirements");
+                if (!(flags >> requirements[0] >> requirements[1]) || !fs::is_regular_file(config))
+                    throw std::runtime_error("Cannot read scene requirements for " + config.string());
+            } else {
+                requirements = {scene.needsSelfField, !geometry.empty()};
+            }
             if (settings.png) fs::create_directories(pipeline.outputDirectory / "png_extracts");
-            if (generate) {
+            if (requirements[1] && !custom) {
                 auto description = fs::absolute(opal->getAuxiliaryOutputDirectory())
                                  / (fs::path(opal->getInputBasename()).filename().string() + "_ElementPositions.json");
                 if (!geometryDescriptionWritten)
                     throw std::runtime_error("The current run did not write " + description.string());
                 fs::create_directories(pipeline.outputDirectory);
-                std::vector<std::string> args{"python3", (resources / "prepare_geometry.py").string(),
+                std::vector<std::string> args{"python3", (resources / "opalx_viz/geometry/prepare_geometry.py").string(),
                                               "--from-json", description.string()};
-                if (fs::is_regular_file(folder / "geometry.py")) {
+                if (!settings.geometryHints.empty())
+                    args.insert(args.end(), {"--hints", (inputDir / settings.geometryHints).string()});
+                if (!builtin && fs::is_regular_file(folder / "geometry.py")) {
                     args.insert(args.end(), {"--style", (folder / "geometry.py").string()});
                 }
                 args.push_back(geometry.string());
                 runPython(std::move(args), "Geometry preparation");
             } else if (custom) {
-                runPython({"python3", (resources / "prepare_geometry.py").string(), geometry.string()},
+                runPython({"python3", (resources / "opalx_viz/geometry/prepare_geometry.py").string(), geometry.string()},
                           "Geometry validation");
             }
         }
@@ -327,12 +389,18 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
         error = e.what();
     }
     opalx::checkCatalystSetup(error);
-    if (!geometry.empty()) {
+    MPI_Bcast(requirements.data(), requirements.size(), MPI_INT, 0, ippl::Comm->getCommunicator());
+    scene.needsSelfField = requirements[0] != 0;
+    if (!config.empty()) {
+        std::error_code ec;
+        opalx::checkCatalystSetup(fs::is_regular_file(config, ec) ? "" : "Cannot read " + config.string());
+    }
+    if (requirements[1]) {
         std::error_code ec;
         opalx::checkCatalystSetup(fs::is_regular_file(geometry, ec) ? "" : "Cannot read geometry: " + geometry.string());
         scene.pipeline.arguments.insert(scene.pipeline.arguments.end(), {"--geometry", geometry.string()});
     }
-    if (settings.liveMode() != "MANUAL") {
+    if (settings.liveEnabled() && settings.liveMode != "MANUAL") {
         scene.liveSession = createLiveSession(scene.pipeline.outputDirectory);
         scene.pipeline.arguments.insert(scene.pipeline.arguments.end(), {"--desktop-session", scene.liveSession});
     }

@@ -41,6 +41,13 @@ add_subdirectory(Steppers)
 add_subdirectory(Track)
 
 if(OPALX_ENABLE_CATALYST)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME TestCatalystPresets COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/TestPresets.py")
+    set_tests_properties(TestCatalystPresets PROPERTIES LABELS "unit;catalyst"
+                         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" TIMEOUT 30)
+  endif()
   find_program(OPALX_PVPYTHON_EXECUTABLE NAMES pvpython)
   if(OPALX_PVPYTHON_EXECUTABLE)
     add_test(NAME TestCatalystCameraLayout COMMAND "${OPALX_PVPYTHON_EXECUTABLE}"

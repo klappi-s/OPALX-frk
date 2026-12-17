@@ -115,6 +115,7 @@ namespace {
         opal->create(new Echo());
         opal->create(new Help());
         opal->create(new OpalCatalyst());
+        opal->create(new OpalCatalystPng());
         opal->create(new Option());
         opal->create(new Select());
         opal->create(new Stop());

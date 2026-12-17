@@ -1,11 +1,13 @@
 // Check host-side display geometry, placement and dimensions on one rank.
 #include <climits>
+#include <Kokkos_Core.hpp>
 #include <cmath>
 #include <limits>
 #include <map>
 #include <memory>
 #include "AbsBeamline/ScalingFFAMagnet.h"
 #include "BeamlineCore/RFCavityRep.h"
+#include "BeamlineCore/MultipoleRep.h"
 #include "BeamlineCore/BoxRep.h"
 #include "BeamlineCore/FieldmapElementRep.h"
 #include "BeamlineCore/SBendRep.h"
@@ -195,6 +197,10 @@ protected:
         magnet.getGeometry() = Geometry::makeSBend(.8, 1 / radius);
         const auto before    = magnet.getConfig();
         const auto mesh      = MeshGenerator::getScalingFFA(magnet);
+        const auto open = MeshGenerator::getScalingFFA(magnet, false);
+        EXPECT_EQ(open.vertices_m.size(), mesh.vertices_m.size());
+        EXPECT_FALSE(open.triangles_m.empty());
+        EXPECT_LT(open.triangles_m.size(), mesh.triangles_m.size());
         ASSERT_FALSE(mesh.vertices_m.empty());
         ASSERT_FALSE(mesh.triangles_m.empty());
         bool entrance = false, exit = false;
@@ -264,6 +270,12 @@ protected:
         magnet.setDipoleConstant(1);
         magnet.getGeometry() = Geometry::makeSBend(.4, .25);
         const auto local     = MeshGenerator::getScalingFFA(magnet);
+        // Only the display surface omits the two beam-facing caps.
+        const auto open = MeshGenerator::getScalingFFA(magnet, false);
+        EXPECT_EQ(open.vertices_m.size(), local.vertices_m.size());
+        EXPECT_FALSE(open.triangles_m.empty());
+        EXPECT_LT(open.triangles_m.size(), local.triangles_m.size());
+        EXPECT_EQ((local.triangles_m.size() - open.triangles_m.size()) % 4, 0u);
         const Vector_t<double, 3> origin(1, 2, 3);
         magnet.setCSTrafoGlobal2Local(CoordinateSystemTrafo(origin, Quaternion()));
         MeshGenerator generator;
@@ -403,4 +415,18 @@ TEST_F(MeshGeneratorTest, RFDisplayFallbackPreservesTrackingApertures) {
                                                  << " shared=" << shared << " finite=" << finite);
                     checkRFDisplayFallback(traveling, shared, finite, shape);
                 }
+}
+
+// A single nonzero coefficient identifies the order. Adding a second order must
+// suppress the pole-count symbol, even when the largest index stays the same.
+TEST_F(MeshGeneratorTest, DisplayDistinguishesPureAndMixedOrders) {
+    Kokkos::ScopeGuard kokkos;
+    MultipoleRep magnet("M");
+    magnet.setNormalComponent(2, 1.);
+    EXPECT_EQ(describe(magnet).display.at("pure_order"), 3);
+    magnet.setSkewComponent(1, .2);
+    const auto mixed = describe(magnet);
+    EXPECT_EQ(mixed.display.at("pure_order"), 0);
+    EXPECT_DOUBLE_EQ(mixed.display.at("skew_2"), magnet.getSkewComponent(1));
+    EXPECT_EQ(mixed.multipoleOrder, 3);
 }
