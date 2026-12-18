@@ -296,6 +296,13 @@ else()
     FetchContent_MakeAvailable(H5hut)
     set(CMAKE_SKIP_INSTALL_RULES ${OPALX_PREVIOUS_CMAKE_SKIP_INSTALL_RULES})
     unset(OPALX_PREVIOUS_CMAKE_SKIP_INSTALL_RULES)
+    # The bundled H5hut has no install script when its own rules are suppressed.
+    set_property(DIRECTORY "${h5hut_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+    install(TARGETS H5hut FILE_SET public_headers
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(FILES "${h5hut_SOURCE_DIR}/license.txt"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/h5hut COMPONENT license)
 
     # Keep warnings enabled for OPALX while suppressing diagnostics from the fetched
     # third-party H5hut sources. Installed H5hut libraries are not compiled here.
