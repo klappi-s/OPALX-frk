@@ -1,0 +1,4 @@
+# The catalogue and browser feature lists are installed source files.
+!presets/*.json
+!styles/*/*.json
+!trame/features/*.json
