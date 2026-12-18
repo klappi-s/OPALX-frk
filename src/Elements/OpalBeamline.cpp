@@ -417,7 +417,8 @@ void OpalBeamline::save3DLattice(const std::string& inputBasename) {
         Vector_t<double, 3> entry3D          = toBegin.getOrigin();
         Vector_t<double, 3> exit3D           = toEnd.getOrigin();
 
-        mesh.add(*(element.get()));
+        mesh.add(*element);
+        mesh.describe(*element);
 
         if (element->getGeometry().isBend()) {
             std::vector<Vector_t<double, 3>> designPath = element->getGeometry().getDesignPath();
@@ -479,6 +480,7 @@ void OpalBeamline::save3DLattice(const std::string& inputBasename) {
         }
     }
     mesh.write(inputBasename);
+    geometryDescriptionWritten_m = mesh.writeDescriptions(inputBasename);
 }
 
 namespace {

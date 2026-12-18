@@ -40,6 +40,7 @@ set(_HDRS
     Drift.h
     FieldmapElement.h
     ElementBase.h
+    ElementTypeTable.h
     Laser.h
     Marker.h
     Multipole.h

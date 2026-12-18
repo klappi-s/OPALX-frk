@@ -30,6 +30,7 @@ public:
     double getGradient() const;
 
     void setStrength(double strength);
+    double getRadius() const { return radius_m; }
     void setRadius(double radius);
 
 protected:

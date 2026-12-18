@@ -52,7 +52,7 @@ OpalQuadrupole::~OpalQuadrupole() {}
 void OpalQuadrupole::print(std::ostream& os) const { OpalElement::print(os); }
 
 std::shared_ptr<ElementBase> OpalQuadrupole::build(const ObjectValues& values, double p0) {
-    auto element = std::make_shared<Multipole>(values.getName());
+    auto element = std::make_shared<Multipole>(values.getName(), Multipole::Family::Quadrupole);
     fill(*element, values, p0);
     return element;
 }

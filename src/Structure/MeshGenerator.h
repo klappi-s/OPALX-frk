@@ -11,12 +11,15 @@
 #ifndef MESHGENERATOR_H_
 #define MESHGENERATOR_H_
 
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
+#include "Algorithms/Matrix.h"
 #include "OPALTypes.h"
 
 class ElementBase;
+class ScalingFFAMagnet;
 
 /** Display-only geometry in the element frame, transformed once when added.
  * Empty triangles with nonempty vertices represent a consecutive polyline in
@@ -33,6 +36,10 @@ public:
 class MeshGenerator {
 public:
     MeshGenerator();
+
+    /// Record an element in lab coordinates, independently of the legacy mesh export.
+    void describe(const ElementBase& element);
+    bool writeDescriptions(const std::string& fname) const;
 
     /**
      * @brief Extract a transverse support size suitable for placement/export meshes.
@@ -181,6 +188,25 @@ private:
 
     static MeshData getBox(double length, double width, double height, double formFactor);
 
+    static MeshData getScalingFFA(const ScalingFFAMagnet& magnet);
+    struct ElementDescription {
+        std::string name;
+        std::string type;
+        double length = 0;
+        double startZ = 0.0;
+        Vector_t<double, 3> position;
+        matrix3x3_t rotation;
+        bool hasTransverse = false;
+        std::string transverseKind;
+        double semiX       = 0;
+        double semiY       = 0;
+        int multipoleOrder = 0;
+        // Optional host-side display parameters. Lengths are in metres and angles in radians.
+        std::map<std::string, double> display;
+        MeshData displaySurface;
+        std::vector<Vector_t<double, 3>> designPath;
+    };
+    std::vector<ElementDescription> descriptions_m;
     std::vector<MeshData> elements_m;
     bool hasDriftReference_m;
     double driftMinor_m;

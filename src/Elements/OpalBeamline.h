@@ -219,6 +219,7 @@ public:
      *        the element meshes to data/<@p inputBasename>_ElementPositions.py, on rank 0 only.
      */
     void save3DLattice(const std::string& inputBasename);
+    bool geometryDescriptionWritten() const { return geometryDescriptionWritten_m; }
 
     /**
      * @brief Write data/<@p inputBasename>_3D.opal: the input file @p inputFileName with each
@@ -231,6 +232,7 @@ public:
     ElementList getElementByType(ElementType type) const;
 
 private:
+    bool geometryDescriptionWritten_m = false;
     /**
      * @brief Call @p func for each element near each active container of @p bunch for which
      *        @p selects is true, with the container in that element's frame. The container

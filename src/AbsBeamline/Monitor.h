@@ -97,6 +97,8 @@ public:
 
     /// @brief Count only passages at @p min <= x <= @p max (m) in the monitor's frame.
     void setRange(double min, double max);
+    double rangeMin() const { return rangeMin_m; }
+    double rangeMax() const { return rangeMax_m; }
 
     /**
      * @brief With a finite range: x from its start to its end and y within the reach, the box

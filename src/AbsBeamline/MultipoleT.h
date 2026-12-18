@@ -162,7 +162,7 @@ public:
     /** Get the aperture dimensions
      * @return {verticalApert, horizontalApert}
      */
-    std::tuple<double, double> getAperture() {
+    std::tuple<double, double> getAperture() const {
         return {config_m.verticalAperture_m, config_m.horizontalAperture_m};
     }
 

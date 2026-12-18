@@ -1,23 +1,60 @@
 #include "Structure/MeshGenerator.h"
+#include <map>
+#include "AbsBeamline/Box.h"
+#include "AbsBeamline/ConstantFocusing.h"
+#include "AbsBeamline/CyclotronSector.h"
+#include "AbsBeamline/ElementTypeTable.h"
 #include "AbsBeamline/FieldmapElement.h"
+#include "AbsBeamline/Laser.h"
+#include "AbsBeamline/Monitor.h"
 #include "AbsBeamline/Multipole.h"
+#include "AbsBeamline/MultipoleT.h"
+#include "AbsBeamline/RFCavity.h"
+#include "AbsBeamline/ScalingFFAMagnet.h"
+#include "AbsBeamline/SingleGap.h"
 #include "AbsBeamline/Solenoid.h"
+#include "AbsBeamline/TravelingWave.h"
+#include "AbsBeamline/VariableRFCavity.h"
 #include "Physics/Physics.h"
 #include "Utilities/Util.h"
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 extern Inform* gmsg;
 
 namespace {
+
     constexpr double unboundedApertureHalfSize = 1.0e6;
 
     bool isBoundedMeshHalfSize(const double value) {
         return std::isfinite(value) && value > 0.0 && value < unboundedApertureHalfSize;
+    }
+
+    std::string jsonEscape(const std::string& s) {
+        static const char* hex = "0123456789abcdef";
+        std::string escaped;
+        escaped.reserve(s.size());
+        for (char c : s) {
+            const unsigned char uc = static_cast<unsigned char>(c);
+            if (c == '"' || c == '\\') {
+                escaped += '\\';
+                escaped += c;
+            } else if (uc < 0x20) {
+                escaped += "\\u00";
+                escaped += hex[uc >> 4];
+                escaped += hex[uc & 0xF];
+            } else {
+                escaped += c;
+            }
+        }
+        return escaped;
     }
 
     void appendMesh(MeshData& target, const MeshData& source) {
@@ -245,6 +282,327 @@ void MeshGenerator::add(const ElementBase& element) {
     }
 
     elements_m.push_back(mesh);
+}
+
+#include <zlib.h>
+#include <sstream>
+
+MeshData MeshGenerator::getScalingFFA(const ScalingFFAMagnet& magnet) {
+    const auto c        = magnet.getConfig();
+    const double radius = std::abs(c.r0_m);
+    const double length = magnet.getGeometry().getArcLength();
+    MeshData mesh;
+    // Placement has already resolved the fringe model and nominal arc. Do not
+    // infer geometry from field strengths, arbitrary apertures or fringe tails.
+    if (!std::isfinite(radius) || !(radius > 0) || !std::isfinite(length) || !(length > 0)
+        || !std::isfinite(c.rMin_m) || !(c.rMin_m > 0) || !std::isfinite(c.rMax_m)
+        || !(c.rMax_m > c.rMin_m) || !std::isfinite(c.verticalExtent_m) || !(c.verticalExtent_m > 0)
+        || !std::isfinite(c.tanDelta_m) || !std::isfinite(c.phiStart_m))
+        return mesh;
+    const double span = length / radius;
+    if (!std::isfinite(span)) return mesh;
+    const double sign = std::copysign(1., c.r0_m);
+    // Bounded display tessellation, independent of tracking steps/particle count.
+    const unsigned angular = static_cast<unsigned>(
+            std::clamp(std::ceil(std::max(span / (Physics::pi / 36.), length / .25)), 4., 512.));
+    auto point = [&](double r, double phi, double y) {
+        // Exact inverse of ScalingFFASupport's chart, also for negative R0.
+        // The historical element helper does not implement that signed inverse.
+        return Vector_t<double, 3>(sign * r * std::cos(phi) - c.r0_m, y, r * std::sin(phi));
+    };
+    if (magnet.getDipoleConstant() == 0) {
+        for (unsigned a = 0; a <= angular; ++a)
+            mesh.vertices_m.push_back(
+                    point(radius, c.phiStart_m + span * (double(a) / angular - .5), 0));
+        return mesh;
+    }
+    const double twist = std::abs(c.tanDelta_m * (std::log(c.rMax_m) - std::log(c.rMin_m)));
+    if (!std::isfinite(twist)
+        || !std::isfinite(
+                c.phiStart_m + span + c.tanDelta_m * (std::log(c.rMin_m) - std::log(radius)))
+        || !std::isfinite(
+                c.phiStart_m + span + c.tanDelta_m * (std::log(c.rMax_m) - std::log(radius))))
+        return mesh;
+    const unsigned radial = static_cast<unsigned>(std::clamp(
+            std::ceil(std::max((c.rMax_m - c.rMin_m) / .05, twist / (Physics::pi / 36.))), 2.,
+            128.));
+    auto index            = [=](unsigned r, unsigned a, unsigned top) {
+        return 2 * (r * (angular + 1) + a) + top;
+    };
+    for (unsigned r = 0; r <= radial; ++r) {
+        const double rho   = c.rMin_m + (c.rMax_m - c.rMin_m) * double(r) / radial;
+        const double shift = c.tanDelta_m * (std::log(rho) - std::log(radius));
+        for (unsigned a = 0; a <= angular; ++a) {
+            const double phi = c.phiStart_m + shift + span * (double(a) / angular - .5);
+            mesh.vertices_m.push_back(point(rho, phi, -c.verticalExtent_m));
+            mesh.vertices_m.push_back(point(rho, phi, c.verticalExtent_m));
+        }
+    }
+    auto quad = [&](unsigned a, unsigned b, unsigned c0, unsigned d) {
+        // The (radius, azimuth, height) chart has determinant -sign(R0).
+        // Reverse winding once so both bend directions have outward normals.
+        if (sign > 0) std::swap(b, d);
+        mesh.triangles_m.emplace_back(a, b, c0);
+        mesh.triangles_m.emplace_back(a, c0, d);
+    };
+    for (unsigned r = 0; r < radial; ++r) {
+        for (unsigned a = 0; a < angular; ++a) {
+            quad(index(r, a, 1), index(r + 1, a, 1), index(r + 1, a + 1, 1), index(r, a + 1, 1));
+            quad(index(r, a, 0), index(r, a + 1, 0), index(r + 1, a + 1, 0), index(r + 1, a, 0));
+        }
+    }
+    for (unsigned a = 0; a < angular; ++a) {
+        quad(index(0, a, 0), index(0, a, 1), index(0, a + 1, 1), index(0, a + 1, 0));
+        quad(index(radial, a, 0), index(radial, a + 1, 0), index(radial, a + 1, 1),
+             index(radial, a, 1));
+    }
+    return mesh;
+}
+
+void MeshGenerator::describe(const ElementBase& element) {
+    ElementDescription desc;
+    desc.name   = element.getName();
+    desc.type   = opalx::viz::machineName(element.getType());
+    desc.length = element.getGeometry().getElementLength();
+    if (element.getType() == ElementType::FIELDMAP) {
+        desc.startZ = element.getGeometry().getStartZ();
+    }
+    desc.hasTransverse  = false;
+    desc.transverseKind = "";
+    desc.semiX          = 0.0;
+    desc.semiY          = 0.0;
+    desc.multipoleOrder = 0;
+
+    // The inverse pose maps element-local coordinates to
+    // global coordinates, i.e. p_global = rotation * p_local + position.
+    const CoordinateSystemTrafo trafo = element.getCSTrafoGlobal2Local().inverted();
+    desc.position                     = trafo.transformTo(Vector_t<double, 3>(0.0));
+    desc.rotation                     = trafo.getRotationMatrix();
+
+    if (const auto* box = dynamic_cast<const Box*>(&element)) {
+        desc.hasTransverse  = true;
+        desc.transverseKind = "rectangular";
+        desc.semiX          = box->getHalfWidth();
+        desc.semiY          = box->getHalfHeight();
+    } else if (
+            element.getType() == ElementType::SOLENOID
+            || element.getType() == ElementType::FIELDMAP) {
+        // Both models can supply a transverse field envelope without a finite aperture.
+        double minor = 0.0;
+        double major = 0.0;
+        if (getTransverseSupport(element, minor, major)) {
+            desc.hasTransverse = true;
+            desc.transverseKind =
+                    element.getType() == ElementType::FIELDMAP ? "rectangular" : "elliptical";
+            desc.semiX = major;
+            desc.semiY = minor;
+        }
+    } else {
+        // The APERTURE parser stores semi-axes: second[0] horizontal (x),
+        // second[1] vertical (y). Unset apertures stay at the 1e6 default and
+        // are clamped by the consumer (see reference_transverse).
+        const auto apert = element.getAperture();
+        if (apert.second.size() >= 2) {
+            desc.hasTransverse = true;
+            desc.transverseKind =
+                    apert.first == ApertureType::RECTANGULAR ? "rectangular" : "elliptical";
+            desc.semiX = apert.second[0];
+            desc.semiY = apert.second[1];
+        }
+    }
+
+    if (element.getType() == ElementType::MULTIPOLE) {
+        const auto* multipole = dynamic_cast<const Multipole*>(&element);
+        if (multipole != nullptr) {
+            if (multipole->getFamily() == Multipole::Family::Quadrupole) {
+                desc.type = "QUADRUPOLE";
+            }
+            desc.multipoleOrder = multipole->getMaxNormalComponentIndex();
+            const auto count    = std::max(
+                    multipole->getMaxNormalComponentIndex(), multipole->getMaxSkewComponentIndex());
+            unsigned active = 0;
+            for (size_t i = 0; i < count; ++i) {
+                const double normal = multipole->getNormalComponent(i);
+                const double skew   = multipole->getSkewComponent(i);
+                if (normal != 0 || skew != 0) {
+                    desc.display["order_" + std::to_string(i + 1)] = normal;
+                    if (skew != 0) {
+                        desc.display["skew_" + std::to_string(i + 1)] = skew;
+                    }
+                    ++active;
+                    desc.display["pure_order"] = i + 1;
+                }
+            }
+            if (active != 1) {
+                desc.display["pure_order"] = 0;
+            }
+        }
+    }
+
+    if (element.getType() == ElementType::MULTIPOLET) {
+        const auto* multipoleT = dynamic_cast<const MultipoleT*>(&element);
+        if (multipoleT != nullptr) {
+            const auto [height, width] = multipoleT->getAperture();
+            desc.hasTransverse         = true;
+            desc.transverseKind        = "rectangular";
+            desc.semiX                 = width / 2;
+            desc.semiY                 = height / 2;
+            const auto& profile        = multipoleT->getTransProfile();
+            unsigned active            = 0;
+            for (size_t i = 0; i < profile.size(); ++i) {
+                if (profile[i] != 0.0) {
+                    desc.multipoleOrder                            = i + 1;
+                    desc.display["order_" + std::to_string(i + 1)] = profile[i];
+                    ++active;
+                }
+            }
+            desc.display["pure_order"] = active == 1 ? desc.multipoleOrder : 0;
+            desc.display["rotation"]   = multipoleT->getRotation();
+            desc.display["entrance"]   = multipoleT->getEntranceAngle();
+            if (multipoleT->getBendAngle() != 0.0) {
+                desc.designPath = element.getGeometry().getDesignPath(64);
+            }
+        }
+    }
+
+    if (element.getType() == ElementType::SBEND || element.getType() == ElementType::RBEND) {
+        // Local-coordinates design path; the consumer applies the pose above.
+        desc.designPath = element.getGeometry().getDesignPath(64);
+    }
+
+    if (const auto* magnet = dynamic_cast<const ScalingFFAMagnet*>(&element)) {
+        desc.type = "SCALINGFFAMAGNET";
+        // Keep the entrance and exit open in the signed sector geometry.
+        desc.displaySurface = getScalingFFA(*magnet);
+    } else if (const auto* rf = dynamic_cast<const VariableRFCavity*>(&element)) {
+        desc.type           = "VARIABLE_RF_CAVITY";
+        desc.hasTransverse  = true;
+        desc.transverseKind = "rectangular";
+        desc.semiX          = rf->getWidth() / 2;
+        desc.semiY          = rf->getHeight() / 2;
+        desc.length         = rf->getLength();
+    }
+    // These descriptors expose scalar bounds without copying field maps to the host.
+    if (const auto* sector = dynamic_cast<const CyclotronSector*>(&element)) {
+        const auto grid = sector->grid();
+        desc.display    = {
+                {"r_min", grid.rmin},
+                {"r_max", grid.rmin + (grid.nr - 1) * grid.dr},
+                {"radius", 0.0},
+                {"angle", grid.nt * grid.dtheta},
+                {"y_min", sector->verticalMin()},
+                {"y_max", sector->verticalMax()}};
+    } else if (const auto* gap = dynamic_cast<const SingleGap*>(&element)) {
+        desc.display = {{"gap_min", gap->getRMin()}, {"gap_max", gap->getRMax()}};
+    } else if (const auto* monitor = dynamic_cast<const Monitor*>(&element);
+               monitor && std::isfinite(monitor->rangeMin())
+               && std::isfinite(monitor->rangeMax())) {
+        desc.type       = "PROBE";
+        desc.designPath = {
+                trafo.transformTo(Vector_t<double, 3>(monitor->rangeMin(), 0., 0.)),
+                trafo.transformTo(Vector_t<double, 3>(monitor->rangeMax(), 0., 0.))};
+    } else if (const auto* focus = dynamic_cast<const ConstantFocusing*>(&element)) {
+        desc.display["radius"] = focus->getRadius();
+    } else if (const auto* laser = dynamic_cast<const Laser*>(&element)) {
+        const auto& direction = laser->getDirection();
+        desc.display          = {
+                {"waist_x", laser->getWaistX()},
+                {"waist_y", laser->getWaistY()},
+                {"lab_dx", direction(0)},
+                {"lab_dy", direction(1)},
+                {"lab_dz", direction(2)}};
+    }
+    descriptions_m.push_back(std::move(desc));
+}
+
+bool MeshGenerator::writeDescriptions(const std::string& fname) const {
+    std::string filename = Util::combineFilePath(
+            {Util::auxiliaryOutputDirectory,
+             std::filesystem::path(fname).filename().string() + "_ElementPositions.json"});
+    std::ofstream out(filename);
+    if (!out) return false;
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
+
+    out << "{\n";
+    out << "  \"opalx_element_positions\": 1,\n";
+    if (hasDriftReference_m) {
+        out << "  \"reference_transverse\": {\"semi_x\": " << driftMajor_m
+            << ", \"semi_y\": " << driftMinor_m << "},\n";
+    } else {
+        out << "  \"reference_transverse\": null,\n";
+    }
+    out << "  \"elements\": [\n";
+
+    std::map<std::string, size_t> occurrences;
+    for (size_t e = 0; e < descriptions_m.size(); ++e) {
+        const ElementDescription& desc = descriptions_m[e];
+
+        out << "    {\n";
+        out << "      \"name\": \"" << jsonEscape(desc.name) << "\",\n";
+        out << "      \"type\": \"" << jsonEscape(desc.type) << "\",\n";
+        out << "      \"placement_id\": \"" << jsonEscape(desc.name) << "["
+            << ++occurrences[desc.name] << "]\",\n";
+        if (!desc.displaySurface.triangles_m.empty()) {
+            const auto writeTriples = [&](const auto& triples) {
+                out << "[";
+                for (size_t i = 0; i < triples.size(); ++i) {
+                    const auto& v = triples[i];
+                    if (i) out << ",";
+                    out << "[" << v(0) << "," << v(1) << "," << v(2) << "]";
+                }
+                out << "]";
+            };
+            out << "      \"surface\": {\"vertices\": ";
+            writeTriples(desc.displaySurface.vertices_m);
+            out << ", \"triangles\": ";
+            writeTriples(desc.displaySurface.triangles_m);
+            out << "},\n";
+        }
+        out << "      \"length\": " << desc.length << ",\n";
+        out << "      \"position\": [" << desc.position(0) << ", " << desc.position(1) << ", "
+            << desc.position(2) << "],\n";
+        out << "      \"rotation\": [[" << desc.rotation(0, 0) << ", " << desc.rotation(0, 1)
+            << ", " << desc.rotation(0, 2) << "], [" << desc.rotation(1, 0) << ", "
+            << desc.rotation(1, 1) << ", " << desc.rotation(1, 2) << "], [" << desc.rotation(2, 0)
+            << ", " << desc.rotation(2, 1) << ", " << desc.rotation(2, 2) << "]],\n";
+
+        if (desc.startZ != 0.0) {
+            out << "      \"start_z\": " << desc.startZ << ",\n";
+        }
+        if (desc.hasTransverse) {
+            out << "      \"transverse\": {\"kind\": \"" << jsonEscape(desc.transverseKind)
+                << "\", \"semi_x\": " << desc.semiX << ", \"semi_y\": " << desc.semiY << "},\n";
+        } else {
+            out << "      \"transverse\": null,\n";
+        }
+
+        out << "      \"multipole_order\": " << desc.multipoleOrder;
+        if (!desc.display.empty()) {
+            out << ",\n      \"display\": {";
+            const char* separator = "";
+            for (const auto& [key, value] : desc.display) {
+                if (!std::isfinite(value)) continue;
+                out << separator << "\"" << key << "\": " << value;
+                separator = ", ";
+            }
+            out << "}";
+        }
+        if (!desc.designPath.empty()) {
+            out << ",\n      \"design_path\": [\n";
+            for (size_t i = 0; i < desc.designPath.size(); ++i) {
+                out << "        [" << desc.designPath[i](0) << ", " << desc.designPath[i](1) << ", "
+                    << desc.designPath[i](2) << "]" << (i + 1 < desc.designPath.size() ? "," : "")
+                    << "\n";
+            }
+            out << "      ]";
+        }
+        out << "\n    }" << (e + 1 < descriptions_m.size() ? "," : "") << "\n";
+    }
+
+    out << "  ]\n";
+    out << "}\n";
+    out.close();
+    return !out.fail();
 }
 
 #include <zlib.h>

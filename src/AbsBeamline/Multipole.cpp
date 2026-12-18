@@ -52,6 +52,7 @@ Multipole::Multipole() : Multipole("") {}
  */
 Multipole::Multipole(const Multipole& right)
     : ElementBase(right),
+      family_m(right.family_m),
       NormalComponents("Multipole::Normal", right.NormalComponents.extent(0)),
       NormalComponentErrors("Multipole::NormalErr", right.NormalComponentErrors.extent(0)),
       SkewComponents("Multipole::Skew", right.SkewComponents.extent(0)),
@@ -72,8 +73,9 @@ Multipole::Multipole(const Multipole& right)
  *
  * @param name Name of the Multipole element
  */
-Multipole::Multipole(const std::string& name)
+Multipole::Multipole(const std::string& name, Family family)
     : ElementBase(name),
+      family_m(family),
       NormalComponents("Multipole::Normal", 1),
       NormalComponentErrors("Multipole::NormalErr", 1),
       SkewComponents("Multipole::Skew", 1),
@@ -306,3 +308,17 @@ void Multipole::setNSlices(const std::size_t& nSlices) { nSlices_m = nSlices; }
 // get the number of slices for map tracking
 std::size_t Multipole::getNSlices() const { return nSlices_m; }
 /* ========================================================================== */
+
+double Multipole::getSkewComponent(int n) const {
+    if (n < 0) {
+        throw GeneralOpalException(
+                "Multipole::getSkewComponent",
+                "component index " + std::to_string(n) + " out of bounds");
+    } else if (n < max_SkewComponent_m) {
+        double val;
+        Kokkos::deep_copy(val, Kokkos::subview(SkewComponents, n));
+        return val;
+    } else {
+        return 0.0;
+    }
+}

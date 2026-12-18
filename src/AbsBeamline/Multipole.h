@@ -30,7 +30,9 @@ constexpr int MAX_MP_ORDER = 5;
 class Multipole : public ElementBase {
 public:
     /* ============================== Constructors ============================== */
-    explicit Multipole(const std::string& name);
+    enum class Family { Multipole, Quadrupole };
+    explicit Multipole(const std::string& name, Family family = Family::Multipole);
+    Family getFamily() const { return family_m; }
     Multipole();
     Multipole(const Multipole&);
     virtual ~Multipole();
@@ -41,6 +43,7 @@ public:
 
     // @returns n-th normal component of the multipole expansion
     double getNormalComponent(int n) const;
+    double getSkewComponent(int n) const;
 
     // @brief Sets the n-th normal component
     void setNormalComponent(int n, double);
@@ -132,6 +135,7 @@ private:
             Vector_t<double, 3> R, Vector_t<double, 3>& E, Vector_t<double, 3>& B) const;
     /* ========================================================================== */
     /* =========================== Variables ==================================== */
+    Family family_m;
     Kokkos::View<double*> NormalComponents;
     Kokkos::View<double*> NormalComponentErrors;
     Kokkos::View<double*> SkewComponents;

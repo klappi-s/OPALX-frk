@@ -102,6 +102,10 @@ public:
      */
     void setSymmetry(std::optional<int> symmetry);
 
+    /// Polar grid of the loaded field map.
+    PSI2DMagnetoStatic::Grid grid() const;
+    double verticalMin() const { return vmin_m; }
+    double verticalMax() const { return vmax_m; }
     /// @brief Vertical range [m] of the field.
     void setVerticalRange(double vmin, double vmax);
 
@@ -135,9 +139,6 @@ private:
         B(1) += by;
         B(2) += br * R(2) / r;
     }
-
-    /// @brief The map's grid; the map must be loaded.
-    PSI2DMagnetoStatic::Grid grid() const;
 
     /// Number of equal sectors in the full circle, if given.
     std::optional<int> symmetry_m;
