@@ -1,0 +1,6 @@
+{
+  "particles": "gaussian-by-b-magnitude",
+  "geometry": "transparent-by-type",
+  "legend": true,
+  "time": true
+}

@@ -1,0 +1,8 @@
+{
+  "particles": "yellow-points",
+  "geometry": "transparent-by-type",
+  "fields": "OFF",
+  "camera": {"fit": "AUTO", "angle": [37, 12], "zoom": 1.0},
+  "legend": true,
+  "time": false
+}

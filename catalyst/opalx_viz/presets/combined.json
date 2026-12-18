@@ -1,0 +1,7 @@
+{
+  "particles": "gaussian-by-b-magnitude",
+  "fields": "slice-y-electric-magnitude",
+  "geometry": "transparent-by-type",
+  "legend": true,
+  "time": true
+}
