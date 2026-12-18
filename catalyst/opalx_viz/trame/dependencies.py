@@ -1,6 +1,7 @@
-"""Resolve the NumPy installation for the ParaView interpreter."""
+"""Check the actual ParaView interpreter before starting a browser session."""
 from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 import sys
 import sysconfig
@@ -40,3 +41,44 @@ def load_numpy(roots=None):
     else:
         import numpy
     return numpy
+
+
+def check(packages=None):
+    roots = [Path(p).resolve() for p in packages.split(os.pathsep) if p] if packages else []
+    for root in roots:
+        if not root.is_dir() or any((root / name).exists() for name in ("vtk.py", "vtkmodules", "paraview")):
+            raise RuntimeError(f"Expected a Trame package directory without VTK or ParaView at {root}")
+    # Some VTK modules import NumPy during initialization. Keep the site probe
+    # independent of the bundle by passing an empty list when packages is unset.
+    numpy = load_numpy(roots)
+    import paraview
+    from vtkmodules import vtkCommonCore
+    if Path(vtkCommonCore.__file__).resolve().parent.parent != Path(paraview.__file__).resolve().parent.parent:
+        raise RuntimeError(f"VTK at {vtkCommonCore.__file__} does not belong to ParaView at {paraview.__file__}")
+    sys.path[:0] = list(map(str, roots))
+
+    from importlib.metadata import version
+    for name, major in (("trame", "3"), ("trame-vtk", "2"), ("trame-vuetify", "3")):
+        if version(name).split(".")[0] != major:
+            raise RuntimeError(f"Expected {name} {major}.x, found {version(name)}")
+    from trame.app import get_server
+    from trame.widgets import vtk, vuetify3
+    from opalx_viz.trame.viewer import BeamViewer
+    import trame, trame_vtk, trame_vuetify
+    if packages:
+        for module in (trame, trame_vtk, trame_vuetify):
+            if not any(Path(module.__file__).resolve().is_relative_to(root) for root in roots):
+                raise RuntimeError(f"Missing {module.__name__} in {packages}")
+    return {"trame": trame.__file__, "numpy": numpy.__file__,
+            "vtk": vtkCommonCore.__file__, "paraview": paraview.__file__}
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    info = target()
+    if sys.argv[1] == "check":
+        try:
+            info.update(check(sys.argv[2] if len(sys.argv) > 2 else None))
+        except Exception as error:
+            sys.exit(str(error))
+    print(json.dumps(info))
