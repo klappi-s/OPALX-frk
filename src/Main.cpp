@@ -46,13 +46,9 @@ extern "C" {
 #include "Utility/IpplInfo.h"
 #include "Utility/IpplTimings.h"
 
-#include <cstdint>
 #include <filesystem>
 #include <system_error>
 #include <vector>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -66,21 +62,8 @@ extern "C" {
 extern Inform* gmsg;
 
 namespace OPALXMAIN {
-    // Prefer the loaded executable to argv[0], which may be a PATH name or symlink.
     std::string executablePath() {
-        std::error_code error;
-#ifdef __APPLE__
-        std::uint32_t size = 0;
-        _NSGetExecutablePath(nullptr, &size);
-        std::vector<char> buffer(size);
-        if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
-            const auto path = std::filesystem::canonical(buffer.data(), error);
-            return error ? std::string(buffer.data()) : path.string();
-        }
-#elif defined(__linux__)
-        const auto path = std::filesystem::read_symlink("/proc/self/exe", error);
-        if (!error) return path.string();
-#endif
+        if (auto path = Util::executablePath(); !path.empty()) return path;
         const auto arguments = OpalData::getInstance()->getArguments();
         return arguments.empty() ? "unknown" : arguments.front() + " (invocation)";
     }

@@ -35,5 +35,9 @@ opalx_include_source_directory()
 
 target_sources(opalx_run PRIVATE ${_SRCS} CatalystSettings.cpp)
 list(APPEND HDRS CatalystSettings.h)
+target_sources(opalx_run PRIVATE CatalystScene.cpp ElementVizRegistry.cpp)
+if(OPALX_ENABLE_CATALYST)
+    list(APPEND HDRS CatalystScene.h ElementVizRegistry.h)
+endif()
 
 install (FILES ${HDRS} DESTINATION "${CMAKE_INSTALL_PREFIX}/include/Algorithms")

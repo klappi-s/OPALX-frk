@@ -24,6 +24,11 @@
 #include <memory>
 #include <vector>
 
+#ifdef IPPL_ENABLE_CATALYST
+#include <algorithm>
+#include "Algorithms/CatalystScene.h"
+#endif
+
 #include "Ippl.h"
 #include "Moments/BeamMoments.h"
 #include "PartBunch/ParticleContainer.hpp"
@@ -218,6 +223,33 @@ namespace {
             EXPECT_DOUBLE_EQ(mHost(i), m) << "particle " << i;
         }
     }
+
+#ifdef IPPL_ENABLE_CATALYST
+    // Migration scratch data must stay private. Catalyst must
+    // accept this container and keep both IDs and all enabled public particle arrays.
+    TEST_F(ParticleContainerTest, CatalystOmitsMigrationData) {
+        for (const bool perParticle : {false, true}) {
+            Options::useQMAttributes = perParticle;
+            auto pc = makeContainer(PC_t::LayoutType::Spatial, ippl::BC::PERIODIC, perParticle);
+            pc->createParticles(1);
+            pc->migrationPositions();
+
+            const auto selection = opalx::catalystParticleAttributes(*pc);
+            std::vector<std::string> names;
+            pc->forAllAttributes([&](const auto* attribute) {
+                if (!pc->isBuiltinAttribute(attribute)) names.push_back(attribute->get_name());
+            });
+            EXPECT_EQ(selection.validationError(names), "");
+            EXPECT_FALSE(selection.selects(pc->migrationPositions().get_name()));
+            EXPECT_TRUE(selection.includesParticleIds());
+            EXPECT_TRUE(selection.includesRankIds());
+            for (auto name : {"dt", "Bin", "P", "E", "B", "InvalidMask"})
+                EXPECT_TRUE(selection.selects(name));
+            for (auto name : {"Q", "M", "Pol"})
+                EXPECT_EQ(selection.selects(name), perParticle);
+        }
+    }
+#endif
 
     // ================================================================
     // dt scaling round-trip – SingleValue mode

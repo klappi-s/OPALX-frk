@@ -20,6 +20,13 @@ if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
     set(build_lib_dir "${PROJECT_BINARY_DIR}/lib")
 endif()
 set(OPALX_CATALYST_RESOURCES "${scene_build_dir}" PARENT_SCOPE)
+file(RELATIVE_PATH scene_relative_dir "${CMAKE_INSTALL_FULL_BINDIR}"
+     "${CMAKE_INSTALL_FULL_DATADIR}/opalx/catalyst")
+set_property(SOURCE "${PROJECT_SOURCE_DIR}/src/Algorithms/CatalystScene.cpp"
+    TARGET_DIRECTORY opalx_run
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    "OPALX_CATALYST_BUILD_DIR=\"${scene_build_dir}\""
+    "OPALX_CATALYST_RELATIVE_DIR=\"${scene_relative_dir}\"")
 # Keep identical Python package roots in the build tree and installed tree.
 file(GLOB_RECURSE resources CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
      "opalx_viz/*.py" "opalx_viz/*.json" "opalx_viz/*.js" "opalx_viz/*.css"

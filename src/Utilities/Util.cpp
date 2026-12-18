@@ -23,9 +23,33 @@
 #include <regex>
 
 #include <cctype>
+#include <cstdint>
+#include <filesystem>
 #include <iostream>
+#include <vector>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 namespace Util {
+    // Prefer the loaded executable to argv[0], which may be a PATH name or symlink.
+    std::string executablePath() {
+        std::error_code error;
+#ifdef __APPLE__
+        std::uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::vector<char> buffer(size);
+        if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
+            const auto path = std::filesystem::canonical(buffer.data(), error);
+            return error ? std::string(buffer.data()) : path.string();
+        }
+#elif defined(__linux__)
+        const auto path = std::filesystem::read_symlink("/proc/self/exe", error);
+        if (!error) return path.string();
+#endif
+        return {};
+    }
+
     std::string getGitRevision() { return std::string(GIT_VERSION); }
 
     Vector_t<double, 3> getTaitBryantAngles(

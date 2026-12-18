@@ -62,6 +62,11 @@ namespace opalx::spacecharge {
 
         [[nodiscard]] SolveFrame solveFrame() const override;
 
+        /// TYPE=NONE uses the mesh for particle migration but does not solve a field.
+        [[nodiscard]] FieldStorage* selfFields() {
+            return config_m.backend == PoissonSolverType::None ? nullptr : fieldStorage_m.get();
+        }
+
     private:
         enum class PassKind { Primary, PrimaryAndImage, Image, ShiftedImage };
 

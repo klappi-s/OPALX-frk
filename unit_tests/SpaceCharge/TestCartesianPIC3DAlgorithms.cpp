@@ -302,6 +302,17 @@ namespace opalx::spacecharge {
             }
         };
 
+        // Only an active Poisson solver supplies data for the Catalyst self-field layer.
+        TEST_F(CartesianPIC3DAlgorithmsTest, MigrationOnlyMeshDoesNotExposeSelfFields) {
+            auto none    = config();
+            none.backend = PoissonSolverType::None;
+            Run migration(none);
+            EXPECT_EQ(migration.algorithm->selfFields(), nullptr);
+            Run active(config());
+            EXPECT_NE(active.algorithm->selfFields(), nullptr);
+        }
+
+        // The requested solve frame depends on the backend and the configured boundary.
         TEST_F(CartesianPIC3DAlgorithmsTest, SolveFrameFollowsConfiguration) {
             EXPECT_EQ(Run(config()).algorithm->solveFrame(), SolveFrame::Centroid);
 

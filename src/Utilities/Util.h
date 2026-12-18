@@ -39,6 +39,9 @@ namespace Util {
     /// Directory, relative to the working directory, for the auxiliary output files of a run.
     inline constexpr const char* auxiliaryOutputDirectory = "data";
 
+    /// Path of the running executable, or an empty string if unavailable.
+    std::string executablePath();
+
     std::string getGitRevision();
 
     inline double getGamma(ippl::Vector<double, 3> p) {
