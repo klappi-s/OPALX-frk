@@ -26,6 +26,10 @@
 
 #ifdef IPPL_ENABLE_CATALYST
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include "Algorithms/CatalystScene.h"
 #endif
 
@@ -224,6 +228,20 @@ namespace {
         }
     }
 
+    // A signed diagnostic sum must include each charge exactly once across MPI ranks, including
+    // empty ranks.
+    TEST_F(ParticleContainerTest, SumIndividualCharges) {
+        Options::useQMAttributes = true;
+        auto pc                  = makeContainer();
+        pc->createParticles(ippl::Comm->rank() == 0 ? 2 : 0);
+        if (ippl::Comm->rank() == 0) {
+            auto charges = pc->getQView();
+            Kokkos::deep_copy(Kokkos::subview(charges, 0), -3.0);
+            Kokkos::deep_copy(Kokkos::subview(charges, 1), 1.0);
+        }
+        EXPECT_DOUBLE_EQ(pc->sumParticleCharges(), -2.0);
+    }
+
 #ifdef IPPL_ENABLE_CATALYST
     // Migration scratch data must stay private. Catalyst must
     // accept this container and keep both IDs and all enabled public particle arrays.
@@ -248,6 +266,56 @@ namespace {
             for (auto name : {"Q", "M", "Pol"})
                 EXPECT_EQ(selection.selects(name), perParticle);
         }
+    }
+
+    // With one or more MPI ranks, only rank zero has a loss. Recording must preserve the
+    // mask for deletion, omit survivors and write the marked ID at its lab-frame position.
+    TEST_F(ParticleContainerTest, CatalystRecordsMarkedParticleBeforeRemoval) {
+        auto pc = makeContainer();
+        createParticlesAt(pc, {{0., 0., 0.}, {1., 2., 3.}});
+        const int rank  = ippl::Comm->rank();
+        const auto mask = pc->InvalidMask.getView();
+        auto marked     = pc->InvalidMask.getHostMirror();
+        marked(0)       = false;
+        marked(1)       = rank == 0;
+        Kokkos::deep_copy(mask, marked);
+        const CoordinateSystemTrafo frame(
+                Vector_t<double, 3>(0.25, 1., 2.),
+                getQuaternion(Vector_t<double, 3>(1, 0, 0), Vector_t<double, 3>(0, 0, 1)));
+        pc->setToLabTrafo(frame);
+        const auto expected = frame.transformTo(Vector_t<double, 3>(1., 2., 3.));
+        const auto ids = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->ID.getView());
+        const auto id  = ids(1);
+
+        std::string dir = (std::filesystem::temp_directory_path() / "opalx-loss-XXXXXX").string();
+        ASSERT_NE(::mkdtemp(dir.data()), nullptr);
+        opalx::recordCatalystLosses(dir, 17, 2, *pc);
+        EXPECT_EQ(pc->getLocalNum(), 2u);
+        EXPECT_EQ(pc->deleteInvalidParticles(), 1u);
+        const auto file =
+                std::filesystem::path(dir) / ("losses-2-" + std::to_string(rank) + ".csv");
+        EXPECT_EQ(std::filesystem::exists(file), rank == 0);
+        if (rank == 0) {
+            std::ifstream input(file);
+            std::string line;
+            std::getline(input, line);
+            EXPECT_EQ(line, "step,id,x,y,z");
+            std::getline(input, line);
+            std::replace(line.begin(), line.end(), ',', ' ');
+            std::istringstream row(line);
+            unsigned long long step;
+            std::int64_t recordedId;
+            double x, y, z;
+            ASSERT_TRUE(row >> step >> recordedId >> x >> y >> z);
+            EXPECT_EQ(step, 17u);
+            EXPECT_EQ(recordedId, id);
+            EXPECT_DOUBLE_EQ(x, expected[0]);
+            EXPECT_DOUBLE_EQ(y, expected[1]);
+            EXPECT_DOUBLE_EQ(z, expected[2]);
+            EXPECT_FALSE(std::getline(input, line));
+            std::filesystem::remove(file);
+        }
+        std::filesystem::remove(dir);
     }
 #endif
 

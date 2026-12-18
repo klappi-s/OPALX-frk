@@ -5,6 +5,7 @@
 #include "Utilities/Util.h"
 
 #include "PartBunch/PartBunch.h"
+#include "Physics/Units.h"
 
 #include <spawn.h>
 #include <sys/wait.h>
@@ -31,6 +32,12 @@ extern char** environ;
 namespace fs = std::filesystem;
 
 namespace {
+    // CUDA device lambdas cannot capture a view of a function-local type.
+    struct CatalystLoss {
+        ippl::Vector<double, 3> position;
+        std::int64_t id;
+    };
+
     fs::path resourceDirectory() {
         const auto installed =
                 fs::path(Util::executablePath()).parent_path() / OPALX_CATALYST_RELATIVE_DIR;
@@ -212,6 +219,49 @@ void opalx::signalCatalystEmissionDone(const std::string& session) {
     checkCatalystSetup(error);
 }
 
+void opalx::recordCatalystLosses(
+        const std::string& session, unsigned long long step, size_t bunch,
+        ParticleContainer_t& particles) {
+    const auto invalid = particles.InvalidMask.getView();
+    const auto count   = particles.getLocalNum();
+    size_type lost     = 0;
+    Kokkos::parallel_reduce(
+            "Catalyst::countLosses", count,
+            KOKKOS_LAMBDA(size_type i, size_type & sum) { sum += invalid(i) ? 1 : 0; }, lost);
+    std::string error;
+    if (lost) {
+        const auto positions = particles.R.getView();
+        const auto ids       = particles.ID.getView();
+        Kokkos::View<CatalystLoss*> events("Catalyst::losses", lost);
+        Kokkos::parallel_scan(
+                "Catalyst::packLosses", count,
+                KOKKOS_LAMBDA(size_type i, size_type & offset, bool final) {
+                    if (invalid(i)) {
+                        if (final) {
+                            events(offset).position = positions(i);
+                            events(offset).id       = ids(i);
+                        }
+                        ++offset;
+                    }
+                });
+        Kokkos::fence("Catalyst::packLosses");
+        const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), events);
+        const auto path =
+                fs::path(session) / std::format("losses-{}-{}.csv", bunch, ippl::Comm->rank());
+        std::ofstream out(path, std::ios::app);
+        if (out.tellp() == 0) out << "step,id,x,y,z\n";
+        out << std::setprecision(17);
+        for (size_type i = 0; i < lost; ++i) {
+            const auto lab = particles.getToLabTrafo().transformTo(host(i).position);
+            out << step << ',' << host(i).id << ',' << lab[0] << ',' << lab[1] << ',' << lab[2]
+                << '\n';
+        }
+        out.close();
+        if (!out) error = "Cannot write particle losses to " + path.string();
+    }
+    checkCatalystSetup(error);
+}
+
 ippl::ParticleAttributeSelection opalx::catalystParticleAttributes(
         const ParticleContainer_t& particles) {
     // Migration scratch attributes are internal. Only publish physical particle data and IDs.
@@ -222,6 +272,77 @@ ippl::ParticleAttributeSelection opalx::catalystParticleAttributes(
     auto selection = ippl::ParticleAttributeSelection::minimal(std::move(names));
     selection.withParticleIds().withRankIds();
     return selection;
+}
+
+void opalx::CatalystDiagnostics::open(
+        const std::string& session, const CatalystSettings& settings) {
+    interval_m          = settings.diagnosticsEvery;
+    columns_m           = settings.diagnostics;
+    const auto& columns = columns_m;
+    if (columns.empty()) return;
+    std::string error;
+    if (ippl::Comm->rank() == 0) {
+        stream_m.open(fs::path(session) / "diagnostics.csv");
+        if (!stream_m) error = "Cannot open browser diagnostics in " + session;
+        stream_m << "step,bunch,t,s";
+        for (auto i : columns)
+            stream_m << ',' << CatalystSettings::DIAGNOSTIC_NAMES[i];
+        stream_m << '\n' << std::setprecision(17);
+        stream_m.flush();
+    }
+    checkCatalystSetup(error);
+    enabled_m     = true;
+    writeCharge_m = std::ranges::any_of(columns, [](auto i) {
+        return CatalystSettings::DIAGNOSTIC_NAMES[i] == "charge";
+    });
+}
+
+bool opalx::CatalystDiagnostics::due(unsigned long long step) const {
+    return enabled_m && step % interval_m == 0;
+}
+
+void opalx::CatalystDiagnostics::sample(
+        const PartBunch_t& bunch, unsigned long long step,
+        std::span<const moments::BeamMoments> samples) {
+    if (!due(step)) return;
+
+    const bool writer = ippl::Comm->rank() == 0;
+    if (!writer && !writeCharge_m) return;
+    const auto& containers = bunch.getParticleContainers();
+    for (size_t i = 0; i < containers.size(); ++i) {
+        const auto& pc = containers[i];
+        if (!pc) continue;
+        const auto n = pc->getTotalNum();
+        // Per-particle charges may differ. Their sum is collective even on ranks with no local
+        // particles.
+        const double charge = n && writeCharge_m ? pc->sumParticleCharges() : 0.0;
+        if (!writer) continue;
+        const auto& sample   = samples[i];
+        const auto rms       = n ? sample.rmsR() : Vector_t<double, 3>(0.0);
+        const auto mean      = n ? sample.meanR() : Vector_t<double, 3>(0.0);
+        const auto emittance = n ? sample.normalizedEmittance() : Vector_t<double, 3>(0.0);
+        const std::array values{
+                n ? sample.meanKineticEnergy() : 0.0,
+                n ? sample.stdKineticEnergy() : 0.0,
+                emittance[0],
+                rms[0],
+                emittance[1],
+                rms[1],
+                emittance[2],
+                rms[2],
+                charge,
+                double(n),
+                mean[0],
+                mean[1]};
+        static_assert(values.size() == CatalystSettings::DIAGNOSTIC_NAMES.size());
+        stream_m << step << ',' << i << ',' << bunch.getT() * Units::s2ns << ',' << pc->get_sPos();
+        for (auto column : columns_m)
+            stream_m << ',' << values[column];
+        stream_m << '\n';
+    }
+    if (!writer) return;
+    stream_m.flush();
+    if (!stream_m) *ippl::Info << "Cannot write browser diagnostics. Tracking continues." << endl;
 }
 
 opalx::CatalystScene opalx::prepareCatalystScene(

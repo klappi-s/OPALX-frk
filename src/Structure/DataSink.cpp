@@ -97,6 +97,7 @@ opalx::moments::Request DataSink::requiredMoments(const StepOutputs& due, bool h
     if (due.phaseSpace && options_m.enableHDF5) {
         request |= H5PartWrapperForPT::requiredMoments;
     }
+    if (due.diagnostics) request |= opalx::moments::Moment::Spread;
     return request;
 }
 
@@ -119,7 +120,7 @@ std::vector<opalx::moments::BeamMoments> DataSink::momentsOfContainers(
     return moments;
 }
 
-void DataSink::writeStep(
+std::vector<opalx::moments::BeamMoments> DataSink::writeStep(
         PartBunch_t& bunch, const StepOutputs& due,
         std::span<const opalx::moments::BeamMoments> computed,
         const std::function<ReferenceFields()>& referenceFields, int reportedBinCount) {
@@ -135,7 +136,7 @@ void DataSink::writeStep(
     }
 
     // One request per container covers the step line and every dump due now.
-    const auto moments = momentsOfContainers(bunch, due, computed);
+    auto moments = momentsOfContainers(bunch, due, computed);
 
     bool anyNonEmpty       = false;
     const auto& containers = bunch.getParticleContainers();
@@ -174,6 +175,7 @@ void DataSink::writeStep(
             pc->printRankLoadInfo("container[" + std::to_string(i) + "]");
         }
     }
+    return moments;
 }
 
 void DataSink::writeLastStep(

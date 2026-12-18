@@ -53,6 +53,7 @@ public:
         bool statistics = false;  ///< Statistics row (STATDUMPFREQ).
         bool stepLine   = false;  ///< Per-container step line in the log (STEPINFOFREQ).
         bool rankLoad   = false;  ///< Particle load per rank in the log (PRINTRANKDISTRFREQ).
+        bool diagnostics = false;  ///< Publish the beam moments for the completed step.
     };
 
     /// Per container the external fields {B (T), E (V/m)} at its reference particle.
@@ -93,9 +94,10 @@ public:
      *        what requiredMoments() lists; others are computed.
      * @param referenceFields Called only if a dump is due.
      * @param reportedBinCount Field solver bins for the statistics.
+     * @return The same per-container moments for subscribers to this step.
      * @throws OpalException if the path length of a non-empty container is not finite.
      */
-    void writeStep(
+    std::vector<opalx::moments::BeamMoments> writeStep(
             PartBunch_t& bunch, const StepOutputs& due,
             std::span<const opalx::moments::BeamMoments> computed,
             const std::function<ReferenceFields()>& referenceFields, int reportedBinCount);

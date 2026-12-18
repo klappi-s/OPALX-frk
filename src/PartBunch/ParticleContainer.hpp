@@ -408,6 +408,11 @@ public:
     /// @brief Total charge (C) of this container.
     double getTotalCharge() const { return getChargePerParticle() * this->getTotalNum(); }
 
+    /// Signed charge in C over all live particles. All ranks must participate in attribute mode.
+    double sumParticleCharges() {
+        return qmStorageMode_m == QMStorageMode::Attributes ? QAttr.sum() : getTotalCharge();
+    }
+
     /**
      * @brief Set the mass per particle of this container to @p m (GeV). The container keeps @p m
      *        in both storage modes. In `QMStorageMode::Attributes` it is also assigned to every
