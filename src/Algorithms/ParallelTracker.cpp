@@ -43,6 +43,9 @@ ParallelTracker::ParallelTracker(TrackingSetup setup)
       options_m(std::move(setup.options)),
       itsDataSink_m(setup.dataSink),
       spaceChargeSolver_m(setup.spaceChargeSolver),
+#ifdef IPPL_ENABLE_CATALYST
+      catalyst_m(std::move(setup.catalyst)),
+#endif
       itsOpalBeamline_m(std::move(setup.beamline)),
       beamStops_m(std::move(setup.beamStops)),
       emittingSamplers_m(std::move(setup.emittingSamplers)),
@@ -79,7 +82,13 @@ void ParallelTracker::execute() {
     IpplTimings::startTimer(trackStartTimer_m);
     startTracking();
     IpplTimings::stopTimer(trackStartTimer_m);
+#ifdef IPPL_ENABLE_CATALYST
+    if (catalyst_m) catalyst_m->start(*itsBunch_m, itsOpalBeamline_m, *spaceChargeSolver_m);
+#endif
     trackSteps();
+#ifdef IPPL_ENABLE_CATALYST
+    if (catalyst_m) catalyst_m->finish();
+#endif
 }
 
 void ParallelTracker::startTracking() {
@@ -180,18 +189,28 @@ void ParallelTracker::trackSteps() {
             IpplTimings::stopTimer(stepReferenceTimer_m);
 
             IpplTimings::startTimer(stepRemoveLostTimer_m);
-            const auto due         = itsDataSink_m->outputsDue(itsBunch_m->getGlobalTrackStep());
+            auto due = itsDataSink_m->outputsDue(itsBunch_m->getGlobalTrackStep());
+#ifdef IPPL_ENABLE_CATALYST
+            due.diagnostics =
+                    catalyst_m && catalyst_m->diagnosticsDue(itsBunch_m->getGlobalTrackStep() + 1);
+#endif
             const auto stepMoments = removeLostParticles(due);
             IpplTimings::stopTimer(stepRemoveLostTimer_m);
 
             IpplTimings::startTimer(stepOutputTimer_m);
-            itsDataSink_m->writeStep(
+            const auto samples = itsDataSink_m->writeStep(
                     *itsBunch_m, due, stepMoments, referenceFields(),
                     spaceChargeSolver_m->reportedBinCount());
+#ifdef IPPL_ENABLE_CATALYST
+            if (due.diagnostics) catalyst_m->sample(*itsBunch_m, samples);
+#endif
             IpplTimings::stopTimer(stepOutputTimer_m);
 
-            IpplTimings::startTimer(stepStopRulesTimer_m);
             itsBunch_m->incTrackSteps();
+#ifdef IPPL_ENABLE_CATALYST
+            if (catalyst_m) catalyst_m->execute(*itsBunch_m, itsOpalBeamline_m, emittingSamplers_m);
+#endif
+            IpplTimings::startTimer(stepStopRulesTimer_m);
             ++stepsCompletedInSegment;
 
             const auto stop =
@@ -300,6 +319,9 @@ std::vector<opalx::moments::BeamMoments> ParallelTracker::removeLostParticles(
 
     // Single flush of all marks accumulated this step.
     if (nStepMarked > 0) {
+#ifdef IPPL_ENABLE_CATALYST
+        if (catalyst_m) catalyst_m->recordLosses(*itsBunch_m);
+#endif
         itsBunch_m->deleteInvalidParticles(
                 true, m, "transverse aperture / " + std::to_string(sigmas) + "-sigma boundary");
         stepMoments.assign(stepMoments.size(), {});

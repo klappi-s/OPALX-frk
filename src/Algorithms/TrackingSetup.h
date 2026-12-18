@@ -10,6 +10,9 @@
 #include <vector>
 
 #include "Algorithms/BeamStop.h"
+#ifdef IPPL_ENABLE_CATALYST
+#include "Algorithms/CatalystTracking.h"
+#endif
 #include "Distribution/EmittingSamplers.h"
 #include "Elements/OpalBeamline.h"
 #include "OPALTypes.h"
@@ -38,6 +41,9 @@ struct TrackingSetup {
     /// The tracked line: the elements built from the run description, placed, with the 3D
     /// lattice files written and the element mapping built.
     OpalBeamline beamline;
+#ifdef IPPL_ENABLE_CATALYST
+    std::unique_ptr<opalx::CatalystTracking> catalyst;
+#endif
 
     /// Step-size schedule, one entry per DT segment: time step (s), stop path length (m) and
     /// number of steps.

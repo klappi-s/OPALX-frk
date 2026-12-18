@@ -133,6 +133,9 @@ private:
     DataSink* itsDataSink_m;  ///< Borrowed beam statistics and phase-space output sink.
     opalx::spacecharge::SpaceChargeSolver*
             spaceChargeSolver_m;     ///< Borrowed run-lifetime space-charge solver; never null.
+#ifdef IPPL_ENABLE_CATALYST
+    std::unique_ptr<opalx::CatalystTracking> catalyst_m;
+#endif
     OpalBeamline itsOpalBeamline_m;  ///< Tracked field elements and coordinate transforms.
     BeamStops beamStops_m;  ///< Per container: ZSTOP plane, TURNS, EKINSTOP, UNTILMAXSTEPS.
     EmittingSamplers emittingSamplers_m;  ///< Per container, the samplers that emit.

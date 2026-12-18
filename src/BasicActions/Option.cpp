@@ -18,6 +18,7 @@
 // along with OPAL. If not, see <https://www.gnu.org/licenses/>.
 //
 #include "BasicActions/Option.h"
+#include "BasicActions/OpalCatalyst.h"
 #include "Ippl.h"
 
 #include "AbstractObjects/OpalData.h"
@@ -78,6 +79,7 @@ namespace {
         RNGTYPE,
         ENABLEHDF5,
         ENABLEVTK,
+        ENABLE_CATALYST_VIZ,
         ENABLELINEARTRANSFERMAPS,
         ELEMENTMAPPINGGRID,
         ELEMENTMAPPINGREACH,
@@ -290,6 +292,8 @@ Option::Option()
     itsAttr[ENABLEHDF5] =
             Attributes::makeBool("ENABLEHDF5", "If true, HDF5 actions are enabled", enableHDF5);
 
+    itsAttr[ENABLE_CATALYST_VIZ] = Attributes::makeBool(
+            "ENABLE_CATALYST_VIZ", "Enable in situ visualization with Catalyst.");
     itsAttr[ENABLEVTK] = Attributes::makeBool(
             "ENABLEVTK", "If true, writing of VTK files are enabled", enableVTK);
 
@@ -473,6 +477,9 @@ void Option::execute() {
     ebDump     = Attributes::getBool(itsAttr[EBDUMP]);
     rankDump   = Attributes::getBool(itsAttr[RANKDUMP]);
     enableHDF5 = Attributes::getBool(itsAttr[ENABLEHDF5]);
+    if (itsAttr[ENABLE_CATALYST_VIZ]) {
+        OpalCatalyst::setEnabled(Attributes::getBool(itsAttr[ENABLE_CATALYST_VIZ]));
+    }
     enableVTK  = Attributes::getBool(itsAttr[ENABLEVTK]);
 
     elementMappingGrid  = mappingGrid;

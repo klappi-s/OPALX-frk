@@ -741,6 +741,9 @@ namespace opalx::run {
         //     initialise().
         bunch.setdT(std::abs(bunch.getdT()));
         setup.beamline = buildBeamline(description.line, elements, bunch, options, context);
+#ifdef IPPL_ENABLE_CATALYST
+        setup.catalyst = CatalystTracking::create(description, elements);
+#endif
         return setup;
     }
 

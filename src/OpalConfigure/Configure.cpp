@@ -32,6 +32,7 @@
 #include "BasicActions/DumpEMFields.h"
 #include "BasicActions/Echo.h"
 #include "BasicActions/Help.h"
+#include "BasicActions/OpalCatalyst.h"
 #include "BasicActions/Option.h"
 #include "BasicActions/PSystem.h"
 #include "BasicActions/Quit.h"
@@ -112,6 +113,8 @@ namespace {
         opal->addKeyword<DumpEMFields>();
         opal->addKeyword<Echo>();
         opal->addKeyword<Help>();
+        opal->addKeyword<OpalCatalyst>();
+        opal->addKeyword<OpalCatalystPng>();
         opal->addKeyword<Option>();
         opal->addKeyword<Select>();
         opal->addKeyword<Stop>();

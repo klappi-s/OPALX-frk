@@ -69,6 +69,11 @@ guide for Macs.
 [OPALX documentation](https://opalx-project.github.io/opalx-manual)
 
 
+## In situ visualization
+
+The [Catalyst guide](catalyst/README.md) describes PNG extraction, ParaView Live, Trame and beamline steering. Configure with `-DOPALX_ENABLE_CATALYST=ON -DIPPL_GIT_TAG=catalyst-viz-dev`. Add `-DOPALX_INSTALL_TRAME=ON` for the browser application.
+
+
 ## Dependencies
 
 In order to compile OPALX, make sure you have the following dependencies installed on your system:
