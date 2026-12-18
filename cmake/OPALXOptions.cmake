@@ -256,6 +256,34 @@ set(IPPL_PLATFORMS "${OPALX_PLATFORMS}" CACHE STRING "" FORCE)
 set(IPPL_USE_STANDARD_FOLDERS ${OPALX_USE_STANDARD_FOLDERS})
 
 # -----------------------------------------------------------------------------
+# Catalyst in-situ visualization (forwarded to IPPL)
+# -----------------------------------------------------------------------------
+
+option(OPALX_ENABLE_CATALYST "Enable ParaView Catalyst in-situ visualization via IPPL" OFF)
+option(OPALX_INSTALL_TRAME "Install Trame packages for ParaView's pvpython" OFF)
+set(OPALX_VIZ_PYTHON "" CACHE FILEPATH "Existing geometry Python with NumPy, PyVista and VTK (empty for automatic setup)")
+set(OPALX_VIZ_WHEELHOUSE "" CACHE PATH "Offline directory of wheels for managed visualization packages")
+if(OPALX_INSTALL_TRAME AND NOT OPALX_ENABLE_CATALYST)
+    message(FATAL_ERROR "OPALX_INSTALL_TRAME=ON requires OPALX_ENABLE_CATALYST=ON")
+endif()
+
+if(OPALX_ENABLE_CATALYST)
+    set(IPPL_ENABLE_CATALYST ON CACHE BOOL "" FORCE)
+    if(NOT Catalyst_DIR)
+        message(WARNING "OPALX_ENABLE_CATALYST=ON but Catalyst_DIR is not set. "
+                        "Set it to the Catalyst CMake config directory, e.g. "
+                        ".../lib/cmake/catalyst-2.1")
+    endif()
+    if(NOT Catalyst_VERSION)
+        # IPPL catalyst-viz-v2.0.0 targets Catalyst 2.1.x.
+        set(Catalyst_VERSION "2.1.0" CACHE STRING "" FORCE)
+    endif()
+else()
+    set(IPPL_ENABLE_CATALYST OFF CACHE BOOL "" FORCE)
+endif()
+message(STATUS "🔧 OPALX Catalyst support (OPALX_ENABLE_CATALYST): ${OPALX_ENABLE_CATALYST}")
+
+# -----------------------------------------------------------------------------
 # Other OPALX options
 # -----------------------------------------------------------------------------
 

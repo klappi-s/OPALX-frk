@@ -147,6 +147,9 @@ if(OPALX_USE_STANDARD_FOLDERS)
 endif()
 
 add_subdirectory(src)
+if(OPALX_ENABLE_CATALYST)
+  add_subdirectory(catalyst)
+endif()
 
 include_directories(${CMAKE_SOURCE_DIR}/src ${OPALX_INCLUDE_DIR})
 

@@ -79,3 +79,34 @@ if(BUILD_TESTING)
   add_test(NAME TestRunSideLinksAlone COMMAND TestRunSideLinksAlone)
   set_tests_properties(TestRunSideLinksAlone PROPERTIES LABELS unit TIMEOUT 60)
 endif()
+
+if(OPALX_ENABLE_CATALYST)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME TestCatalystPython COMMAND "${Python3_EXECUTABLE}" -I -B
+             "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/TestPython.py" "${OPALX_CATALYST_RESOURCES}")
+    add_test(NAME TestCatalystPresets COMMAND "${CMAKE_COMMAND}"
+             "-Dresources=${OPALX_CATALYST_RESOURCES}" -P "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/RunPresets.cmake")
+    set_tests_properties(TestCatalystPython TestCatalystPresets PROPERTIES LABELS "unit;catalyst"
+                         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" TIMEOUT 30)
+  endif()
+  if(OPALX_PVPYTHON_EXECUTABLE)
+    set(test_pvpython "${OPALX_PVPYTHON_EXECUTABLE}")
+  else()
+    find_program(test_pvpython NAMES pvpython NO_CACHE)
+  endif()
+  if(test_pvpython)
+    add_test(NAME TestCatalystCameraLayout COMMAND "${test_pvpython}"
+             --force-offscreen-rendering "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/TestCameraLayout.py")
+    add_test(NAME TestCatalystBrowserData COMMAND "${test_pvpython}"
+             --force-offscreen-rendering "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/TestBrowserData.py")
+    set_tests_properties(TestCatalystCameraLayout TestCatalystBrowserData PROPERTIES LABELS "unit;catalyst"
+                         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;OPALX_CATALYST_RESOURCES=${OPALX_CATALYST_RESOURCES}"
+                         TIMEOUT 120)
+    get_filename_component(pv_bin "${test_pvpython}" DIRECTORY)
+    if(EXISTS "${test_pvpython}-real" AND EXISTS "${pv_bin}/../lib/libcatalyst.so")
+      set_tests_properties(TestCatalystCameraLayout TestCatalystBrowserData PROPERTIES
+                           ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${pv_bin}/../lib")
+    endif()
+  endif()
+endif()
