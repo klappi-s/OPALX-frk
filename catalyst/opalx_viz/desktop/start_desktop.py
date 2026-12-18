@@ -9,7 +9,7 @@ import time
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from opalx_viz.live.launcher import listener_bound, paraview_executable
+from opalx_viz.live.launcher import listener_bound, paraview_environment, paraview_executable
 
 
 def start(session, steering_xml=None):
@@ -20,9 +20,8 @@ def start(session, steering_xml=None):
         port = sock.getsockname()[1]
     (session / "port").write_text(str(port))
     # The desktop is a separate application, outside the OPALX MPI job.
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("PMI_", "PMIX_", "OMPI_", "MPI_LOCAL"))
-           and k not in ("LD_PRELOAD", "PYTHONHOME", "PYTHONPATH")}
+    executable = paraview_executable()
+    env = paraview_environment(executable)
     script = Path(__file__).resolve().with_name("startup.py")
     env.update(OPALX_LIVE_SESSION=str(session), OPALX_LIVE_PROFILES=str(script.parents[2]))
     if steering_xml:
@@ -31,7 +30,7 @@ def start(session, steering_xml=None):
         env.pop("OPALX_LIVE_PROXY_XML", None)
     log = session / "paraview.log"
     with log.open("w") as output:
-        process = subprocess.Popen([paraview_executable(), "--no-splash", f"--live={port}",
+        process = subprocess.Popen([executable, "--no-splash", f"--live={port}",
                                     f"--script={script}"], stdin=subprocess.DEVNULL, stdout=output,
                                    stderr=subprocess.STDOUT, env=env, start_new_session=True)
     try:
@@ -61,5 +60,5 @@ def start(session, steering_xml=None):
 if __name__ == "__main__":
     try:
         start(Path(sys.argv[1]), *sys.argv[2:])
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         sys.exit(f"ParaView desktop startup failed. {error}")

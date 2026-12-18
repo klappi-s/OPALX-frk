@@ -1,4 +1,4 @@
 {
-  "fields": "electric-magnitude",
+  "fields": "slice-y-electric-magnitude",
   "legend": true
 }

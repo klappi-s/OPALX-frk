@@ -8,6 +8,13 @@ import re
 ROOT = Path(__file__).resolve().parent
 LAYERS = ("particles", "fields", "geometry")
 TOOLS = ("diagnostics", "capture", "steering")
+# Resolve aliases at lookup time so older decks and presets keep their original view.
+STYLE_ALIASES = {
+    "fields": {"electric-magnitude": "slice-y-electric-magnitude",
+               "slice_x-electric-magnitude": "slice-x-electric-magnitude",
+               "slice_y-electric-magnitude": "slice-y-electric-magnitude"},
+    "geometry": {"wireframe": "wireframe-by-type"},
+}
 
 
 def read_object(path):
@@ -27,52 +34,99 @@ def positive(value):
     return isinstance(value, (int, float)) and math.isfinite(value) and value > 0
 
 
-def load_styles():
-    styles = {}
+def resource_files(directories, kind):
+    """A name may be reused across layers, never within a layer or preset catalogue."""
+    origins = {}
+    for directory in directories:
+        if directory.exists() and not directory.is_dir():
+            raise ValueError(f"Expected a directory at {directory}")
+        for path in sorted(directory.glob("*.json")):
+            name = path.stem
+            if name in origins:
+                raise ValueError(f"Duplicate {kind} '{name}' in {origins[name]} and {path}")
+            origins[name] = path
+            yield name, path
+
+
+def read_style(layer, path):
+    style = read_object(path)
+    if layer == "particles":
+        check_keys(style, ("colour", "array", "size", "representation", "palette"))
+        if style.get("representation") not in ("Points", "Gaussian spheres", "Gaussian blur"):
+            raise ValueError("Invalid particle representation")
+        if not positive(style.get("size", 1)) or isinstance(style.get("size"), bool):
+            raise ValueError("Particle size must be positive")
+        if "array" in style:
+            if style["array"] not in ("E", "B") or "colour" in style:
+                raise ValueError("Choose a solid colour or a particle array E or B")
+            style.setdefault("palette", "Viridis")
+        else:
+            style.setdefault("colour", "#ffff00")
+            if not re.fullmatch("#[0-9a-fA-F]{6}", style["colour"]):
+                raise ValueError("Expected a #rrggbb particle colour")
+    elif layer == "fields":
+        check_keys(style, ("array", "opacity", "palette", "representation", "axis"))
+        mode = style.get("representation", "Slice")
+        if mode not in ("Slice", "X and Y slices", "Vector arrows"):
+            raise ValueError("Invalid field representation")
+        if "axis" in style and (mode != "Slice" or style["axis"] not in ("X", "Y", "Z")):
+            raise ValueError("Expected one slice normal X, Y or Z")
+        if style.get("array") != "E_self":
+            raise ValueError("Expected E_self")
+        style.setdefault("palette", "Cool to Warm")
+        style.setdefault("opacity", 1.)
+    else:
+        check_keys(style, ("opacity", "representation", "by_type"))
+        if style.get("representation") not in ("Surface", "Wireframe"):
+            raise ValueError("Invalid geometry representation")
+        if not isinstance(style.setdefault("by_type", True), bool):
+            raise ValueError("by_type must be true or false")
+        style.setdefault("opacity", .22)
+    if "palette" in style and (not isinstance(style["palette"], str) or not style["palette"]):
+        raise ValueError("Expected a palette name")
+    if isinstance(style.get("opacity"), bool) or not 0 <= style.get("opacity", 1) <= 1:
+        raise ValueError("Opacity must be between 0 and 1")
+    return style
+
+
+def load_styles(custom_dir):
+    styles = {layer: {} for layer in LAYERS}
     for layer in LAYERS:
-        styles[layer] = {}
-        for path in sorted((ROOT / "styles" / layer).glob("*.json")):
-            style = read_object(path)
-            if layer == "particles":
-                check_keys(style, ("colour", "array", "size", "representation", "palette"))
-                if style.get("representation") not in ("Points", "Gaussian spheres", "Gaussian blur"):
-                    raise ValueError(f"Invalid particle representation in {path}")
-                if not positive(style.get("size", 1)) or not re.fullmatch("#[0-9a-fA-F]{6}", style.get("colour", "#ffff00")):
-                    raise ValueError(f"Invalid particle size or colour in {path}")
-                if style.get("array", "B") != "B":
-                    raise ValueError(f"Expected particle array B in {path}")
-            elif layer == "fields":
-                check_keys(style, ("array", "opacity", "palette"))
-                if style.get("array") != "E_self":
-                    raise ValueError(f"Expected E_self in {path}")
-            else:
-                check_keys(style, ("opacity", "representation", "by_type"))
-                if style.get("representation") not in ("Surface", "Wireframe"):
-                    raise ValueError(f"Invalid geometry representation in {path}")
-            if not 0 <= style.get("opacity", 1) <= 1:
-                raise ValueError(f"Invalid opacity in {path}")
-            styles[layer][path.stem] = style
+        bundled = ROOT / "styles" / layer
+        folders = (bundled, custom_dir / "styles" / layer)
+        for name, path in resource_files(folders, f"{layer} style"):
+            if name == "OFF" or (path.parent != bundled and name in STYLE_ALIASES.get(layer, {})):
+                raise ValueError(f"Reserved {layer} style name '{name}' in {path}")
+            try:
+                styles[layer][name] = read_style(layer, path)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"{path}: {error}") from error
     return styles
 
 
 def camera(settings):
-    check_keys(settings, ("fit", "angle", "zoom"))
+    check_keys(settings, ("fit", "angle", "zoom", "layout"))
     def array(key, default):
         value = settings.get(key, default)
         return value if isinstance(value, list) else [value]
-    fits = array("fit", "STYLE")
+    fits = ["AUTO" if fit == "STYLE" else fit for fit in array("fit", "AUTO")]
     zooms = array("zoom", 1.)
     angles = array("angle", [37., 12.])
     count = len(fits)
-    if not count or any(x not in ("STYLE", "SCENE") for x in fits):
-        raise ValueError("CAMERA_FIT expects STYLE or SCENE")
+    if not count or any(x not in ("AUTO", "BEAM", "SCENE") for x in fits):
+        raise ValueError("CAMERA_FIT expects AUTO, BEAM or SCENE")
+    rows = settings.get("layout", [count])
+    if not isinstance(rows, list) or not rows or any(type(n) is not int or n < 1 for n in rows):
+        raise ValueError("LAYOUT expects a list of positive integer panel counts")
+    if sum(rows) != count:
+        raise ValueError(f"LAYOUT specifies {sum(rows)} panels but CAMERA_FIT has {count} entries")
     if len(zooms) not in (1, count) or not all(map(positive, zooms)):
         raise ValueError("ZOOM requires one positive value or one per panel")
     if (len(angles) not in (2, 2 * count) or not all(map(math.isfinite, angles))
             or any(abs(el) > 90 for el in angles[1::2])):
         raise ValueError("CAMERA_ANGLE requires azimuth/elevation pairs with elevation between -90 and 90")
     pairs = list(zip(angles[::2], angles[1::2]))
-    return dict(fits=fits, zooms=zooms * count if len(zooms) == 1 else zooms,
+    return dict(fits=fits, layout=rows, zooms=zooms * count if len(zooms) == 1 else zooms,
                 angles=pairs * count if len(pairs) == 1 else pairs)
 
 
@@ -82,6 +136,7 @@ def resolve(scene, styles, defaults):
     for layer in LAYERS:
         name = scene.get(layer, "OFF")
         if name != "OFF":
+            name = STYLE_ALIASES.get(layer, {}).get(name, name)
             if name not in styles[layer]:
                 raise ValueError(f"Unknown {layer} style {name}")
             result[layer] = styles[layer][name]
@@ -99,6 +154,8 @@ def resolve(scene, styles, defaults):
         raise ValueError("min_span must be positive")
     result.update({key: scene[key] for key in ("passage", "hidden_types", "min_span") if key in scene})
     result.update(camera({**defaults, **scene.get("camera", {})}))
+    if "BEAM" in result["fits"] and "particles" not in result:
+        raise ValueError("CAMERA_FIT=BEAM requires a visible particle layer")
     result["set_camera"] = bool(scene.get("camera"))
     return result
 
@@ -109,6 +166,11 @@ def output_options(options):
         key, value = token.split("=", 1)
         if key in ("fit", "angle", "zoom"):
             view.setdefault(key, []).append(value if key == "fit" else float(value))
+        elif key == "layout":
+            count = float(value)
+            if not count.is_integer():
+                raise ValueError("LAYOUT requires integer panel counts")
+            view.setdefault(key, []).append(int(count))
         elif key == "resolution":
             resolution.append(float(value))
         else:
@@ -131,15 +193,19 @@ def unavailable(scene, layers, colours, fields):
         return "No beamline geometry"
     if scene.get("set_camera"):
         fits = scene["fits"]
-        if len(fits) > 1 and (fits != ["STYLE", "SCENE"] or "fields" in scene):
-            return "Browser split view requires Beam then Beamline, without a field slice"
-        if "SCENE" in fits and ("overlay" not in layers or "geometry" not in scene):
-            return "Beamline framing requires a visible lattice"
+        if len(fits) > 1 and (fits not in (["AUTO", "SCENE"], ["BEAM", "SCENE"])
+                              or scene["layout"] != [2] or "fields" in scene
+                              or "geometry" not in scene or "particles" not in scene):
+            return "Browser split view requires Beam then Beamline side by side, without a field layer"
     return ""
 
 
 def configuration(args):
-    styles = load_styles()
+    directory = getattr(args, "custom_viz_dir", None)
+    custom_dir = args.deck / (directory if directory is not None else "custom_viz")
+    if (directory is not None or custom_dir.exists()) and not custom_dir.is_dir():
+        raise ValueError(f"CUSTOM_VIZ_DIR is not a directory: {custom_dir}")
+    styles = load_styles(custom_dir)
     defaults = {}
     if args.camera_fit:
         defaults["fit"] = args.camera_fit
@@ -148,24 +214,23 @@ def configuration(args):
     if args.zoom:
         defaults["zoom"] = args.zoom
     raw, catalogue = {}, {}
-    for base in (ROOT, args.deck):
-        for path in sorted((base / "presets").glob("*.json")):
-            name = path.stem
-            if name.lower() == "custom":
-                raise ValueError("Custom is reserved for manual edits in the browser")
-            if name in raw:
-                raise ValueError(f"Duplicate visual preset {name} in {path}")
+    preset_dirs = [ROOT / "presets", custom_dir / "presets"]
+    if directory is None:
+        preset_dirs.append(args.deck / "presets")  # Existing decks before CUSTOM_VIZ_DIR.
+    for name, path in resource_files(preset_dirs, "visual preset"):
+        if name.lower() == "custom":
+            raise ValueError(f"Custom is reserved for manual edits in the browser: {path}")
+        try:
             raw[name] = read_object(path)
-            try:
-                spec = resolve(raw[name], styles, {})
-                # A global opt-out also applies when selecting a different preset in trame.
-                if args.geometry is False:
-                    spec.pop("geometry", None)
-                    if not any(layer in spec for layer in LAYERS):
-                        continue
-                catalogue[name] = spec
-            except ValueError as error:
-                raise ValueError(f"{path}: {error}") from error
+            spec = resolve(raw[name], styles, {})
+            # A global opt-out also applies when selecting a different preset in trame.
+            if args.geometry is False:
+                spec.pop("geometry", None)
+                if not any(layer in spec for layer in LAYERS):
+                    continue
+            catalogue[name] = spec
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{path}: {error}") from error
 
     def preset(name):
         if name not in raw:
@@ -185,7 +250,7 @@ def configuration(args):
     if not args.preset and args.pipeline in ("field-slice", "particles-and-field-slice"):
         # Keep the explicit field pipelines available without requiring a named preset.
         initial_name = "Custom"
-        global_scene = {**global_scene, "fields": "electric-magnitude", "legend": True}
+        global_scene = {**global_scene, "fields": "slice-y-electric-magnitude", "legend": True}
         if args.pipeline == "field-slice":
             global_scene["particles"] = "OFF"
             if not args.geometry:
@@ -204,6 +269,8 @@ def configuration(args):
             base = preset(key) if key else ({} if explicit_layers else global_scene)
             settings = {**base, **local, "camera": {**base.get("camera", {}), **view}}
             spec = selected(settings)
+            if size and (size[0] < max(spec["layout"]) or size[1] < len(spec["layout"])):
+                raise ValueError("RESOLUTION must leave at least one pixel per panel in LAYOUT")
             images.append(dict(name=name, interval=int(interval), resolution=size, scene=spec))
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
@@ -232,7 +299,7 @@ def configuration(args):
             raise ValueError("The trame viewer supports at most two camera panels")
         if args.live and active["set_camera"]:
             reason = unavailable(active, ["particles", "overlay"] if geometry else ["particles"],
-                                 ["Solid", "B"], ["E_self"] if args.mesh else [])
+                                 ["Solid", "B", "E"], ["E_self"] if args.mesh else [])
             if reason:
                 raise ValueError(f"Cannot start trame with {initial_name}: {reason}")
     return dict(pipeline=args.pipeline, initial=active, visual_preset=initial_name, geometry=geometry,
@@ -248,6 +315,7 @@ def main():
         parser.add_argument("--" + key)
     for key in ("live", "png", "trame", "mesh"):
         parser.add_argument("--" + key, action="store_true")
+    parser.add_argument("--custom-viz-dir", type=Path)
     parser.add_argument("--geometry", action=argparse.BooleanOptionalAction)
     parser.add_argument("--interval", type=int, required=True)
     parser.add_argument("--camera-angle", action="append")

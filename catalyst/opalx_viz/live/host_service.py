@@ -8,7 +8,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from opalx_viz.live.launcher import listener_bound, paraview_executable
+from opalx_viz.live.launcher import listener_bound, paraview_environment, paraview_executable
 
 
 def ports(mode, requested):
@@ -59,20 +59,18 @@ def finish_trame(session, process):
 def host(session, mode, requested, wait, owner, xml=None):
     public, internal = ports(mode, requested)
     (session / "port").write_text(str(internal))
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PMI_", "PMIX_", "OMPI_", "MPI_LOCAL"))
-           and k not in ("LD_PRELOAD", "PYTHONHOME", "PYTHONPATH")}
+    executable = paraview_executable("pvpython" if mode == "TRAME" else "pvserver")
+    env = paraview_environment(executable)
     if mode == "TRAME":
         app = Path(__file__).resolve().parents[1] / "trame/app.py"
-        args = [paraview_executable("pvpython"), "--no-mpi", "--force-offscreen-rendering", app]
+        args = [executable, "--no-mpi", "--force-offscreen-rendering", app]
         env.update(OPALX_LIVE_SESSION=str(session), OPALX_WEB_PORT=str(public), OPALX_WAIT_FOR_CLIENT=str(wait))
         if xml:
             env["OPALX_LIVE_PROXY_XML"] = xml
         else:
             env.pop("OPALX_LIVE_PROXY_XML", None)
-        if env.get("OPALX_TRAME_PYTHONPATH"):
-            env["PYTHONPATH"] = env["OPALX_TRAME_PYTHONPATH"]
     else:
-        args = [paraview_executable("pvserver"), "--bind-address=127.0.0.1", f"--server-port={public}",
+        args = [executable, "--bind-address=127.0.0.1", f"--server-port={public}",
                 "--force-offscreen-rendering"]
         endpoint = f"cs://127.0.0.1:{public} (arm Catalyst Live on port {internal})"
 
@@ -86,6 +84,14 @@ def host(session, mode, requested, wait, owner, xml=None):
     signal.signal(signal.SIGINT, shutdown)
     log = session / "service.log"
     with log.open("a") as output:
+        if mode == "TRAME" and not env.get("OPALX_TRAME_PYTHONPATH"):
+            # Probe site packages in a separate interpreter. A partial import must
+            # not contaminate the fallback when the site installation is incomplete.
+            probe = [args[0], "--no-mpi", "--disable-registry", app.with_name("dependencies.py"), "check"]
+            result = subprocess.run(probe, env=env, capture_output=True, text=True, timeout=30)
+            if result.returncode:
+                print(f"Checking OPALX bundle. Site packages unavailable. {result.stderr.strip()}", file=output, flush=True)
+                args.append("--opalx-bundle")
         process = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=output,
                                    stderr=subprocess.STDOUT, start_new_session=True)
     try:
@@ -125,7 +131,7 @@ if __name__ == "__main__":
     session, mode, port, wait, owner, *xml = sys.argv[1:]
     try:
         host(Path(session), mode, int(port), int(wait), int(owner), *xml)
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         with (Path(session) / "service.log").open("a") as log:
             print(error, file=log)
         sys.exit(f"OPALX {mode}: {error}")

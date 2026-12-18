@@ -2,9 +2,47 @@
 
 OPALX uses IPPL’s Catalyst adaptor to publish the simulation data. The bundled [pipeline](pipeline.py) shares sources between PNG sequences and Live views. Each view has its own camera and rendering settings.
 
+## Build and install
+
+Use an IPPL checkout that provides `CatalystAdaptor::Pipeline`. For example, from the parent of the OPALX checkout, use the following commands for a serial build with geometry and browser support.
+
+```bash
+cmake -S OPALX -B build_serial -DPLATFORMS=SERIAL \
+    -DOPALX_ENABLE_CATALYST=ON -DOPALX_INSTALL_TRAME=ON \
+    -DOPALX_PVPYTHON_EXECUTABLE=/path/to/ParaView/bin/pvpython \
+    -DFETCHCONTENT_SOURCE_DIR_IPPL=/path/to/ippl \
+    -DCMAKE_INSTALL_PREFIX="$PWD/install_serial"
+cmake --build build_serial -j 8
+cmake --install build_serial
+```
+
+Select the matching ParaView Catalyst implementation at runtime. Both the build and installation trees run without activating a Python environment. OPALX never installs packages during tracking.
+
+| CMake option | Default | Use |
+|---|---|---|
+| `OPALX_ENABLE_CATALYST` | `OFF` | Enables Catalyst and prepares a private geometry environment with NumPy, PyVista and VTK. |
+| `OPALX_VIZ_PYTHON` | Empty | Give the absolute path to an existing Python executable to use its geometry packages. CMake checks imports and leaves the environment unchanged. |
+| `OPALX_INSTALL_TRAME` | `OFF` | Adds Trame for ParaView’s Python. Leave this off for PNGs, desktop, `pvserver` or a site that already supplies Trame. |
+| `OPALX_PVPYTHON_EXECUTABLE` | Automatic | Select the matching `pvpython` for a Trame build. Automatic lookup checks the ParaView override, Catalyst implementation paths and `PATH`. |
+| `OPALX_VIZ_WHEELHOUSE` | Empty | Use only wheels from this directory during the build. |
+
+Managed installations need a host Python with `venv` and `ensurepip`. The [geometry](requirements/geometry.txt) and [Trame](requirements/trame.txt) locks contain wheel hashes for Linux x86_64 and aarch64. They target CPython 3.12–3.14 for geometry and ParaView’s CPython 3.11–3.14 for Trame. On other platforms, supply an existing geometry interpreter and site Trame packages.
+
+### Offline installation
+
+On a connected machine with the same architecture and Python versions, build `opalx_viz_python`. Collect the verified wheels from that build, then configure the offline build with `-DOPALX_VIZ_WHEELHOUSE=/path/to/wheels`. The example assumes a fresh build directory with the desired options.
+
+```bash
+cmake --build build_serial -j 8 --target opalx_viz_python
+mkdir -p wheels
+cp build_serial/catalyst/python-cache/*/*/wheels/*.whl wheels/
+```
+
+Installation reuses the build’s wheels. Each prefix records its interpreter, versions and wheel hashes in `share/opalx/catalyst/python-dependencies.json`. After moving an installation, run `cmake --install build_serial --prefix /new/prefix` on the build host to recreate the virtual environment. Make the selected host Python and ParaView installation accessible on the execution host.
+
 ## Deck-controlled visualization
 
-Build with `OPALX_ENABLE_CATALYST=ON` and the IPPL checkout that provides `CatalystAdaptor::Pipeline` (set `FETCHCONTENT_SOURCE_DIR_IPPL` to that checkout). Select the ParaView Catalyst implementation in the runtime environment. For a six-step run, this input saves the selected particle scene at global steps 2, 4 and 6.
+For a six-step run, this input saves the selected particle scene at global steps 2, 4 and 6.
 
 ```text
 OPTION, ENABLE_CATALYST_VIZ=TRUE;
@@ -30,7 +68,7 @@ The bundled particle pipeline uses [presets/default.json](opalx_viz/presets/defa
 | `FALSE` | Skip conversion and suppress geometry in all views. Each active view still needs a visible layer. |
 | `"custom.vtm"` | Validate and load an existing laboratory-frame model in metres, with its referenced blocks. |
 
-Generation requires `python3` on PATH with PyVista and NumPy. Choose `GEOMETRY=FALSE` to run without the converter. External pipeline folders manage their own layers and continue to require an explicit geometry request. `GEOMETRY_STYLE="OFF"` on a named PNG hides the lattice in just that image. Output appears in `data/catalyst/png_extracts/`.
+Choose `GEOMETRY=FALSE` to run without the converter. External pipeline folders manage their own layers and continue to require an explicit geometry request. `GEOMETRY_STYLE="OFF"` on a named PNG hides the lattice in just that image. Output appears in `data/catalyst/png_extracts/`.
 
 ## Visual presets and PNG sequences
 
@@ -54,20 +92,63 @@ This writes `data/catalyst/png_extracts/OVERVIEW/OVERVIEW_000010.png` at step 10
 | `electric-field` | Horizontal slice of the magnitude of `E_self` |
 | `combined` | Magnetic-field view with the electric field slice |
 
-The [shared catalogue](opalx_viz/presets/) supplies the Live starting view, desktop autostart and PNG definitions. Add a preset by placing a uniquely named JSON file under `presets/` beside the main input deck. A file `presets/side.json` can contain
+The [shared catalogue](opalx_viz/presets/) supplies the Live starting view, desktop autostart and PNG definitions. Save your own presets beside the main input deck. For example, create `custom_viz/presets/side.json` with these settings.
 
 ```json
 {
   "particles": "yellow-points",
-  "geometry": "wireframe",
+  "geometry": "wireframe-by-type",
   "camera": {"fit": "SCENE", "angle": [90, 0], "zoom": 1.1},
   "legend": true
 }
 ```
 
-Choose it with `VISUAL_PRESET="side"`. Each layer references a JSON file in [styles](opalx_viz/styles/) by stem. A named PNG may also specify `PARTICLES`, `FIELDS` and `GEOMETRY_STYLE` directly. Specifying layers without a preset selects only those layers. With a preset, the named settings override it and `"OFF"` removes an inherited layer. Camera values on an image override its preset. The shared `default` preset accepts the deck camera settings. Other presets can specify their own camera. The resolved configuration is saved in `data/catalyst/visualization.json`. Custom Python pipeline folders retain their own visualization and extraction logic.
+Choose it with `VISUAL_PRESET="side"`. Each layer references a JSON file in [styles](opalx_viz/styles/) by stem. A named PNG may also specify `PARTICLE_STYLE`, `FIELD_STYLE` and `GEOMETRY_STYLE` directly. Specifying layers without a preset selects only those layers. With a preset, the named settings override it and `"OFF"` removes an inherited layer. Camera values on an image override its preset. The shared `default` preset accepts the deck camera settings. Other presets can specify their own camera. The resolved configuration is saved in `data/catalyst/visualization.json`. Custom Python pipeline folders retain their own visualization and extraction logic.
 
 `LIVE_EVERY` sets the Live cadence in accepted steps. Alternatively, `LIVE_INTERVAL_PS` requests the first available frame and then frames spaced in simulated picoseconds. A timed Live run also receives frames required by scheduled PNGs. `DIAGNOSTICS_EVERY` controls the separate diagnostic stream.
+
+### Layer styles
+
+Use the names below in `CATALYST_PNG` or in the corresponding `particles`, `fields` and `geometry` entries of a visual preset.
+
+| Key | Styles |
+|---|---|
+| `PARTICLE_STYLE` | `yellow-points`, `gaussian-by-b-magnitude`, `gaussian-by-e-magnitude` |
+| `FIELD_STYLE` | `slice-x-electric-magnitude`, `slice-y-electric-magnitude`, `slices-xy-electric-magnitude`, `glyphs-electric-vector` |
+| `GEOMETRY_STYLE` | `transparent-by-type`, `translucent`, `wireframe-by-type` |
+
+Particle colours use the magnitude of `B` or `E` stored on each particle. The `FIELD_STYLE` options require a Cartesian PIC3D mesh. Its styles use `E_self` interpolated from cells to points. The slice letter names the plane normal. The two-slice style intersects the centred Y–Z and X–Z planes and shares one colour range. Arrows point along the vector and scale with magnitude relative to the current mesh maximum. Older inputs using `electric-magnitude` keep the Y-normal slice. `wireframe` still selects `wireframe-by-type`.
+
+### Custom styles and presets
+
+OPALX reads the optional `custom_viz/` directory beside the **main input file**. Create only the folders you need. You can combine installed and local styles in the same preset.
+
+```text
+gun.in
+custom_viz/
+  presets/side.json
+  styles/particles/bright-electrons.json
+  styles/fields/warm-slice.json
+  styles/geometry/light-edges.json
+```
+
+For example, save the following particle style as `custom_viz/styles/particles/bright-electrons.json`.
+
+```json
+{"representation": "Gaussian spheres", "colour": "#35F2DB", "size": 2.4}
+```
+
+Set `"particles": "bright-electrons"` in the preset above or use `PARTICLE_STYLE="bright-electrons"` in a `CATALYST_PNG` definition. Use the [installed styles](opalx_viz/styles/) as templates for the other layers. Trame lists local and built-in presets together.
+
+To share one folder across several runs, point `CUSTOM_VIZ_DIR` at the directory containing `presets/` and `styles/`.
+
+```text
+CATALYST, LIVE_MODE="TRAME", CUSTOM_VIZ_DIR="../shared_viz", VISUAL_PRESET="side";
+```
+
+An explicit directory must exist. It can be absolute or relative to the main input file and replaces the local search paths. When you omit the setting, OPALX also reads the older `presets/` directory beside the input. Move existing files into `custom_viz/presets/` once, keeping a single copy. Names are case-sensitive. Duplicate names within one layer or among presets cause a configuration error, including clashes with installed files. `Custom` is reserved for manual changes in trame and `OFF` disables a layer.
+
+### Beamline geometry
 
 For generated models, `GEOMETRY_HINTS="placements.json"` supplies optional display dimensions and groups field maps into magnet bodies. The [placement reader](opalx_viz/geometry/placements.py) accepts a unique element name or an explicit `placement_id` such as `Q[2]`. Grouping only changes the display. The VTM retains source IDs. FFA magnets, probes and variable RF cavities use the tracking geometry directly.
 
@@ -108,7 +189,7 @@ The two hosted modes run one service on MPI rank zero. Both ports bind to loopba
 
 `WAIT_FOR_CLIENT` is a maximum startup wait in seconds, default zero. Unattended runs continue when it expires. Automatic pausing in trame requires a browser to connect during that wait. Use a positive value such as `WAIT_FOR_CLIENT=90` for an interactive run. **Continue** resumes tracking. Closing the last browser tab also resumes a paused run. The browser shows the tracking step, the number of points in the particle extract and the scene layers supplied by the profile. Open **Particle Visualization** for particles and fields, or **Beamline Visualization** for the lattice. The toolbar offers **None**, **Beam**, **Beamline** and **Both**. **Fit** reframes each visible camera to its subject. **Apply** submits a setpoint in deck units. The OPALX log records the effective tracking step.
 
-For trame, the matching ParaView `pvpython` must be able to import `trame` 3, `trame-vtk` 2 and `trame-vuetify` 3. `OPALX_TRAME_PYTHONPATH` may point to a separate package directory built for that Python ABI. Other modes need no trame packages. Hosted mode locates `pvpython` or `pvserver` alongside the Catalyst implementation or on `PATH`. The browser opens with the first configured camera. Custom profiles can use the bundled `Scene` helper to publish their Live source names and camera.
+The browser uses ParaView’s `pvpython` and VTK. It checks an explicit `OPALX_TRAME_PYTHONPATH` first, then site packages, then the managed bundle. A broken explicit path stops startup. Use a directory containing Trame 3, trame-vtk 2 and trame-vuetify 3 for the same Python ABI, without a second VTK installation. The selected package paths appear in `service.log`. Movie export also requires FFmpeg with the VP9 encoder. Hosted mode locates `pvpython` or `pvserver` alongside the Catalyst implementation or on `PATH`. The browser opens with the first configured camera. Custom profiles can use the bundled `Scene` helper to publish their Live source names and camera.
 
 ### Initial pause
 
@@ -141,7 +222,7 @@ Choose the initial level with `TRAME_FEATURES`. The feature menu changes tools f
 
 The deck controls writable parameters through `STEER`. A feature level only controls the interface. A deck-relative file such as `TRAME_FEATURES="tools.json"` can select the optional tools with `{"features":["capture","steering"]}`.
 
-**Visualization preset** lists the shared and local presets. Unavailable presets explain the missing input or unsupported layout. A preset without a camera preserves the current camera. Manual edits select **Custom** and **Reapply** restores the last preset. Changes in the browser leave scheduled PNGs unchanged. In split view, the supported preset layout is `["STYLE","SCENE"]` with a visible beamline and no field slice.
+**Visualization preset** lists the shared and local presets. Unavailable presets explain the missing input or unsupported layout. A preset without a camera preserves the current camera. Manual edits select **Custom** and **Reapply** restores the last preset. Changes in the browser leave scheduled PNGs unchanged. In split view, use `["BEAM","SCENE"]` or `["AUTO","SCENE"]` in one row with particles, a visible beamline and no field layer. Named PNGs can have independent layouts.
 
 ### Browser diagnostics and controls
 
@@ -171,7 +252,7 @@ In Advanced, use the top menu to open **Particle Visualization**, **Beamline Vis
 - **Computational domain** in **Particle Visualization** shows the selected bunch’s IPPL spatial layout. Choose **Whole domain**, **All MPI ranks**, or **Single MPI rank** and its zero-based rank. The cyan boxes show the layout at the Live callback, including empty ranks and excluding ghost cells. Particles can advance or change reference frame between a layout update and that callback. **Fit domain** frames the chosen outline in the active pane, which is useful when the bunch occupies a small fraction of the mesh. The overlay starts off and requires a Catalyst particle channel with the `rankdomain` block.
 - **Show particle losses** in **Particle Visualization** places a red cross at each selected bunch particle’s laboratory position when the tracker removes it at an aperture, an absorber, the backward source plane or a sigma cut. The cross stays at that location as the bunch moves. It appears in the Beam and Beamline views and their captures. You can enable it late or hide and show it again. A trame run saves the completed step, particle ID and laboratory x, y, z in metres in `data/catalyst/live-*/losses-<bunch>-<rank>.csv` for each rank and bunch with losses. Records cover this tracking session. Decay conversions and MPI migrations are excluded.
 - **Beamline Visualization.** Open this top-menu drawer and choose **Overall**, **By type** or **By element**. Under **Overall**, **Show beamline in Beam view** and **Show beamline in Beamline view** control lattice visibility separately. The same switches control the two panes in **Both**. Overall also sets the default opacity and element legend. By type changes visibility, opacity and colour for a class such as SOLENOID. By element changes one placed occurrence. Opacity inherits from the element type, then the overall default. Colour inherits from the type and its model palette. Use the reset controls to restore inheritance. Switching off a type or the whole beamline preserves each element's settings. Geometry styles, opacity and colours are shared. Each pane and its captures show the element legend only when geometry and the legend are enabled for display. The legend names visible colour overrides individually. A custom VTM without type metadata can still be styled by element.
-- **Field rendering.** Choose a slice, a volume, or arrows for the Cartesian self electric field. Slice normal and position control the cutting plane. Arrows point along the full vector, their length scales with magnitude and their colour can show a signed component. Up to 350 spatial sample locations are requested. Electric-field volumes use a 48³ visualization grid. Density volumes interpolate the 32³ histogram cells to points for rendering. The opacity slider affects the volume only. A fixed colour range applies to the chosen field and component across frames and representations. **Automatic** restores the current data range. Particle and field palettes are independent. Volume rendering and arrows run in the visualization process when their layer is visible.
+- **Field rendering.** Choose a single slice, intersecting X- and Y-normal slices, a volume or arrows for the Cartesian self electric field. Slice normal and position control the cutting plane. Arrows point along the full vector, their length scales with magnitude and their colour can show a signed component. Up to 350 spatial sample locations are requested. Electric-field volumes use a 48³ visualization grid. Density volumes interpolate the 32³ histogram cells to points for rendering. The opacity slider affects the volume only. A fixed colour range applies to the chosen field and component across frames and representations. **Automatic** restores the current data range. Particle and field palettes are independent. Volume rendering and arrows run in the visualization process when their layer is visible.
 
 - **Diagnostics** plots the selected bunch against time (ns), reference path (m) or completed step. Check any combination of the deck’s observables. Choose one, two or three chart columns. Drag the drawer’s left edge to change its width, or focus the edge and use the arrow keys. Scroll inside the drawer to see more charts. Under **History**, choose **Entire history** or **Last N samples** (default 512). Enter a positive whole number and press Enter or leave the field to apply it to every chart. N counts recorded samples for the selected bunch. The window advances as new samples arrive. Switching to **Entire history** includes earlier samples recorded while the drawer was closed. Rank zero writes all requested samples to the session’s `diagnostics.csv` independently of `STATDUMPFREQ`. OPALX reuses the global moments computed by tracking. In per-particle charge mode it sums the live charges across MPI ranks when charge is requested.
 - **Top view** shows the laboratory beamline from above, with z horizontal and x vertical in metres. The legend identifies the element types drawn on the map. The blue dot marks the selected bunch’s moving frame origin at the displayed Live step. The map uses the geometry and initial element types from the profile and also works with the 3D camera set to **None**. Runs without geometry still show the frame coordinates.
@@ -214,36 +295,56 @@ On a local workstation, choose `LIVE_MODE="DESKTOP"` to open one GUI for the run
 ```text
 OPTION, ENABLE_CATALYST_VIZ=TRUE;
 CATALYST, PIPELINE="particles", LIVE_MODE="DESKTOP",
-          PNG=FALSE, PAUSE_AT="START", CAMERA_FIT="STYLE";
+          PNG=FALSE, PAUSE_AT="START", CAMERA_FIT="BEAM";
 ```
 
-Run OPALX as usual. Rank zero opens ParaView and waits for its local listener before tracking starts. The desktop subscribes to the selected style’s particles, electric-field slice and transformed geometry as applicable. It takes its initial cameras from the simulation once data is available. Tracking pauses on the first Live frame. Rotate or zoom to inspect it, then choose **Catalyst → Continue** to resume. Set `PNG=TRUE` too if you want scheduled image files.
+Run OPALX as usual. Rank zero opens ParaView and waits for its local listener before tracking starts. The desktop subscribes to the selected style’s particles, electric-field representation and transformed geometry as applicable. It takes its initial cameras from the simulation once data is available. Tracking pauses on the first Live frame. Rotate or zoom to inspect it, then choose **Catalyst → Continue** to resume. Set `PNG=TRUE` too if you want scheduled image files.
 
 For `LIVE_MODE="MANUAL"`, start a Catalyst listener on port 22222. Autostart requires a graphical display on rank zero and the ParaView desktop executable. OPALX looks near `CATALYST_IMPLEMENTATION_PATHS` and then on `PATH`. Set `OPALX_PARAVIEW_EXECUTABLE` to select a specific executable. Each automatic session uses its own port and writes its startup log under `data/catalyst/live-*/paraview.log`.
 
 The three bundled styles use the shared `Scene` class to publish the Live outputs and fitted cameras. Custom pipelines using that class inherit the bundled desktop presentation. Standalone Catalyst scripts with their own display logic can use manual Live.
 
-## Camera fitting and side-by-side PNGs
+## Camera fitting and PNG layouts
 
 The bundled styles accept one fit or an ordered list. This example puts a close view of the bunch on the left and the visible lattice and bunch on the right.
 
 ```text
 OPTION, ENABLE_CATALYST_VIZ=TRUE;
 CATALYST, PIPELINE="particles", PNG=TRUE,
-          EXTRACT_EVERY=10, CAMERA_FIT={"STYLE","SCENE"}, ZOOM=1;
+          EXTRACT_EVERY=10, CAMERA_FIT={"BEAM","SCENE"}, ZOOM=1;
 ```
 
-`STYLE` fits the bunch for the particle style and the mesh for the field styles. `SCENE` fits the visible particles, field slice and transformed geometry together. Both use the selected camera angle. For PNGs with a beamline, `SCENE` fits each scheduled image because the lattice moves in the bunch frame. Other PNG views and the initial Live cameras fit once when bounds become available.
+| `CAMERA_FIT` | What the camera frames |
+|---|---|
+| `AUTO` (default) | The mesh when the field layer is visible, otherwise the particles, or the lattice for geometry alone. |
+| `BEAM` | The bunch, even with the field layer visible. Requires a particle layer. |
+| `SCENE` | The combined bounds of the visible particles, field representation and lattice. |
+
+`SCENE` fits each PNG as the lattice moves in the bunch frame. Other PNG cameras and the initial Live cameras fit once when bounds become available. Older decks and presets can still use `STYLE` for `AUTO`.
+
+Use `LAYOUT` on a named `CATALYST_PNG` to choose how many panels go in each row. This example puts two bunch views above a full-width beamline view.
+
+```text
+OPTION, ENABLE_CATALYST_VIZ=TRUE;
+TRIPLE: CATALYST_PNG, CAMERA_FIT={"BEAM","BEAM","SCENE"},
+    LAYOUT={2,1}, CAMERA_ANGLE={0,0,90,0,70,12},
+    ZOOM={1.3,1,2.4}, RESOLUTION={1600,900};
+CATALYST, PNG={TRIPLE}, EXTRACT_EVERY=6;
+```
+
+Row counts must be positive integers and add up to the number of camera fits. Rows have equal height and panels within a row have equal width. Fits, angles and zooms run left to right, then top to bottom. Omit `LAYOUT` for a single row. A visual preset can store the same arrangement as `"camera": {"fit": ["BEAM","BEAM","SCENE"], "layout": [2,1]}`. A named output can override that layout.
+
+`RESOLUTION` applies to the entire PNG. By default, multiply the largest row count by 800 for the width and the number of rows by 600 for the height. For example, `{2,1}` defaults to 1600 × 1200 pixels.
 
 `CAMERA_ANGLE={azimuth,elevation}` places the camera around the focal point in the bunch frame. Angles are in degrees. At `{0,0}` the camera looks downstream from −Z with +Y up. Increasing azimuth moves the camera toward −X. Positive elevation raises it toward +Y. Azimuth wraps around 360° and elevation ranges from −90° to 90°. The bundled default, **`{37,12}`**, shows the beamline receding to the upper right. Use `{90,0}` for a horizontal side view or `{180,-90}` to reproduce the former view from −Y with +Z up. The electric-field slice lies in the bunch X–Z plane. The former view looks straight at it, and a camera at zero elevation sees it edge-on.
 
-One pair applies to every panel. To compare directions at the same scale, repeat the fit and supply one pair per panel, left to right. For example, this shows the oblique and side views together:
+One pair applies to every panel. To compare directions at the same scale, repeat the fit and supply one pair per panel. This example shows the oblique and side views together.
 
 ```text
 CATALYST, CAMERA_FIT={"SCENE","SCENE"}, CAMERA_ANGLE={37,12,90,0};
 ```
 
-`ZOOM` defaults to 1. A value of 2 shows half the original width and height at the focal plane. One number applies to every panel. To set a different magnification for each, use a corresponding list such as `ZOOM={2,1}`. The default `CAMERA_FIT="STYLE", ZOOM=1` produces one 800 × 600 image. Two fits produce one 1600 × 600 PNG per scheduled step.
+`ZOOM` defaults to 1. A value of 2 shows half the original width and height at the focal plane. One number applies to every panel. To set a different magnification for each, use a corresponding list such as `ZOOM={2,1}`. The default `CAMERA_FIT="AUTO", ZOOM=1` produces one 800 × 600 image. Two fits produce one 1600 × 600 PNG per scheduled step.
 
 Custom pipelines using the bundled `Scene` get these controls. Other scripts can consume the optional `--camera-fit`, `--zoom` and `--camera-angle=AZ,EL` arguments. OPALX sends the angle argument once per explicit pair. ParaView Live exposes simulation sources to the desktop, which manages its own cameras. The automatic desktop initializes those cameras from the simulation’s layout.
 
@@ -263,7 +364,7 @@ Custom pipelines using the bundled `Scene` get these controls. Other scripts can
 | `BUNCH_TRANSFORM_DEBUG` | unset | `1` appends per-execution diagnostics to `/tmp/bunch_transform_filter_debug.txt` |
 | `OPALX_CATALYST_DUMP_SNAPSHOT` | `0` | `N` creates a VTPC snapshot extractor writing on iteration `N` and every `N`th after |
 | `OPALX_CATALYST_LIVE_FREQ` | `1` | Throttles Catalyst live updates to every `N`th tracking step |
-| `OPALX_CATALYST_FIELDS` | unset | `ON` exports field channels on the bunch mesh (see `ParallelTracker.cpp`) |
+| `OPALX_CATALYST_FIELD_STYLE` | unset | `ON` exports field channels on the bunch mesh (see `ParallelTracker.cpp`) |
 
 Set `BUNCH_TRANSFORM_DEBUG=1` before a run to append filter diagnostics
 (dataset traversal, transform origins, leaf point counts) to

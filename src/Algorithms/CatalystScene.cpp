@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <format>
 #include <iomanip>
+#include <iostream>
+#include <system_error>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -46,19 +48,34 @@ namespace {
 
     // Use argv so paths containing spaces and shell metacharacters remain literal paths.
     pid_t spawnPython(std::vector<std::string> arguments, const std::string& operation) {
+        // Read only the first link. Resolving venv/bin/python3 itself would bypass the venv.
+        static const auto interpreter = [] {
+            const auto link = resourceDirectory() / "python";
+            std::error_code error;
+            const auto path = fs::read_symlink(link, error);
+            if (error) throw std::runtime_error("Missing Catalyst Python link " + link.string()
+                                                + ". Rebuild or reinstall OPALX.");
+            auto executable = (link.parent_path() / path).lexically_normal().string();
+            std::clog << "OPALX visualization Python: " << executable << '\n';
+            return executable;
+        }();
+        arguments.insert(arguments.begin(), {interpreter, "-I", "-B"});
         std::vector<char*> argv;
         for (auto& arg : arguments) argv.push_back(arg.data());
         argv.push_back(nullptr);
         pid_t pid;
-        // The embedded ParaView runtime may preload its own libpython. These helpers
-        // use the interpreter on PATH, which can have a different Python ABI.
+        // Keep ParaView's Python ABI and any activated shell environment out of host helpers.
         std::vector<char*> env;
         for (auto entry = environ; *entry; ++entry) {
-            if (!std::string_view(*entry).starts_with("LD_PRELOAD=")) env.push_back(*entry);
+            const std::string_view name(*entry);
+            if (!name.starts_with("LD_PRELOAD=") && !name.starts_with("PYTHONHOME=")
+                && !name.starts_with("PYTHONPATH=")) env.push_back(*entry);
         }
         env.push_back(nullptr);
-        const int error = posix_spawnp(&pid, argv.front(), nullptr, nullptr, argv.data(), env.data());
-        if (error) throw std::runtime_error("Cannot launch python3 for " + operation + ".");
+        const int error = posix_spawn(&pid, argv.front(), nullptr, nullptr, argv.data(), env.data());
+        if (error) throw std::runtime_error("Cannot launch " + interpreter + " for " + operation + ". "
+                                            + std::generic_category().message(error)
+                                            + ". Check OPALX_VIZ_PYTHON or reinstall OPALX.");
         return pid;
     }
 
@@ -132,7 +149,7 @@ void opalx::CatalystService::start(const std::string& directory, bool steering) 
                 if (!(pause << settings.pauseAt << std::endl))
                     throw std::runtime_error("Cannot write the initial Live pause setting.");
             }
-            std::vector<std::string> arguments{"python3",
+            std::vector<std::string> arguments{
                 (resourceDirectory() / "opalx_viz" / (desktop ? "desktop/start_desktop.py" : "live/host_service.py")).string(), directory};
             if (!desktop) {
                 arguments.insert(arguments.end(), {mode, std::to_string(settings.servicePort),
@@ -301,6 +318,8 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
         if (settings.liveEnabled() && !settings.pauseAt.empty() &&
             (!builtin || (settings.liveMode != "DESKTOP" && settings.liveMode != "TRAME")))
             throw std::runtime_error("PAUSE_AT requires a built-in DESKTOP or TRAME Live pipeline.");
+        if (!builtin && !settings.customVizDir.empty())
+            throw std::runtime_error("CUSTOM_VIZ_DIR requires a built-in Catalyst pipeline.");
         if (!builtin && (!settings.visualPreset.empty() || !settings.pngOutputs.empty()
                          || (settings.liveEnabled() && settings.trameFeatures != "default")))
             throw std::runtime_error("Custom pipeline folders must manage their own presets, features and PNGs.");
@@ -338,7 +357,7 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
         if (ippl::Comm->rank() == 0) {
             if (builtin) {
                 fs::create_directories(pipeline.outputDirectory);
-                std::vector<std::string> args{"python3", (resources / "opalx_viz/config.py").string(),
+                std::vector<std::string> args{(resources / "opalx_viz/config.py").string(),
                     "--deck", inputDir.string(), "--destination", config.string(),
                     "--pipeline", settings.pipeline.string(), "--features", settings.trameFeatures,
                     "--interval", std::to_string(settings.extractEvery)};
@@ -348,6 +367,8 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
                 if (hasSelfField) args.push_back("--mesh");
                 if (custom || requested)
                     args.push_back(geometry.empty() ? "--no-geometry" : "--geometry");
+                if (!settings.customVizDir.empty())
+                    args.push_back("--custom-viz-dir=" + settings.customVizDir.string());
                 if (!settings.visualPreset.empty()) args.push_back("--preset=" + settings.visualPreset);
                 settings.appendCameraArguments(args);
                 for (const auto& image : settings.pngOutputs) {
@@ -369,7 +390,7 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
                 if (!geometryDescriptionWritten)
                     throw std::runtime_error("The current run did not write " + description.string());
                 fs::create_directories(pipeline.outputDirectory);
-                std::vector<std::string> args{"python3", (resources / "opalx_viz/geometry/prepare_geometry.py").string(),
+                std::vector<std::string> args{(resources / "opalx_viz/geometry/prepare_geometry.py").string(),
                                               "--from-json", description.string()};
                 if (!settings.geometryHints.empty())
                     args.insert(args.end(), {"--hints", (inputDir / settings.geometryHints).string()});
@@ -379,7 +400,7 @@ opalx::CatalystScene opalx::prepareCatalystScene(bool geometryDescriptionWritten
                 args.push_back(geometry.string());
                 runPython(std::move(args), "Geometry preparation");
             } else if (custom) {
-                runPython({"python3", (resources / "opalx_viz/geometry/prepare_geometry.py").string(), geometry.string()},
+                runPython({(resources / "opalx_viz/geometry/prepare_geometry.py").string(), geometry.string()},
                           "Geometry validation");
             }
         }

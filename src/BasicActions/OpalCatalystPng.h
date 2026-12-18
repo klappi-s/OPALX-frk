@@ -20,14 +20,17 @@ public:
     bool canReplaceBy(Object* other) override {
         return dynamic_cast<OpalCatalystPng*>(other) != nullptr;
     }
+    Attribute* findAttribute(const std::string& name) override;
+    const Attribute* findAttribute(const std::string& name) const override;
     void execute() override {}
     Output resolve(const std::string& name) const;
     static Attribute selection();
+    static std::vector<std::string> cameraFits(const Attribute& attr);
     static std::vector<Output> selected(const Attribute& attr);
 
 private:
     OpalCatalystPng(const std::string& name, OpalCatalystPng* parent) : Definition(name, parent) {}
-    enum { VISUAL_PRESET, PARTICLES, FIELDS, GEOMETRY_STYLE, CAMERA_FIT, CAMERA_ANGLE,
-           ZOOM, RESOLUTION, EXTRACT_EVERY, SIZE };
+    enum { VISUAL_PRESET, PARTICLE_STYLE, FIELD_STYLE, GEOMETRY_STYLE, CAMERA_FIT, CAMERA_ANGLE,
+           ZOOM, LAYOUT, RESOLUTION, EXTRACT_EVERY, SIZE };
 };
 #endif

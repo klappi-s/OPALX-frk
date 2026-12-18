@@ -922,7 +922,8 @@ class BrowserData(unittest.TestCase):
             pv.Delete(source)
             pv.Delete(view)
 
-    # All field modes show a signed component on the same fixed scale, including the resampled volume.
+    # Changing trame field modes preserves the signed colour range. Crossed slices share
+    # one output and stay centred even after the user moved the single plane.
     def test_field_modes_and_range(self):
         self.assertIsNone(colour_limits(float("nan"), 2))
         self.assertIsNone(colour_limits(0, 0))
@@ -934,8 +935,14 @@ class BrowserData(unittest.TestCase):
         view = pv.CreateView("RenderView")
         rendering = FieldRendering(view)
         try:
-            for mode in ("Slice", "Volume", "Vector arrows", "Slice"):
-                rendering.update(field, "E_self", mode, "X", "Y", .5, "Viridis", (-12., 12.), .4)
+            for mode in ("Slice", "X and Y slices", "Volume", "Vector arrows", "Slice"):
+                rendering.update(field, "E_self", mode, "X", "Y", .25, "Viridis", (-12., 12.), .4)
+                if mode == "X and Y slices":
+                    x, y, combined = rendering.filters
+                    self.assertEqual(list(x.SliceType.Normal), [1., 0., 0.])
+                    self.assertEqual(list(y.SliceType.Normal), [0., 1., 0.])
+                    self.assertEqual(list(y.SliceType.Origin), [0., 0., 0.])
+                    self.assertIn("E_self", combined.PointData.keys())
                 output = rendering.filters[-1]
                 self.assertGreater(output.GetDataInformation().GetNumberOfPoints(), 0)
                 rgb = list(rendering.display.LookupTable.RGBPoints)

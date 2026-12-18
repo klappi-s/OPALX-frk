@@ -25,8 +25,9 @@ class TestPresets(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.deck = Path(folder.name)
-        self.presets = self.deck / "presets"
-        self.presets.mkdir()
+        self.custom = self.deck / "custom_viz"
+        self.presets = self.custom / "presets"
+        self.presets.mkdir(parents=True)
         self.args = SimpleNamespace(deck=self.deck, preset=None, pipeline="particles", features="default",
                                     camera_fit=None, camera_angle=None, zoom=None, live=True, trame=True,
                                     geometry=None, mesh=False, png=False, interval=7, output=[])
@@ -91,6 +92,76 @@ class TestPresets(unittest.TestCase):
             self.assertIn("fields", cfg["initial"])
             self.assertEqual("particles" in cfg["initial"], pipeline != "field-slice")
 
+    # E on the particles is available without PIC3D, including for the trame preset check.
+    # The old wireframe spelling must continue to give the same type colours.
+    def test_particle_e_and_geometry_styles(self):
+        (self.presets / "electric-particles.json").write_text(json.dumps(
+            dict(particles="gaussian-by-e-magnitude", geometry="wireframe-by-type", camera=dict(fit="BEAM"))))
+        self.args.preset = "electric-particles"
+        self.args.output = [["LEGACY", "1", "geometry=wireframe"]]
+        cfg = configuration(self.args)
+        self.assertFalse(cfg["mesh"])
+        self.assertEqual(cfg["initial"]["particles"]["array"], "E")
+        self.assertEqual(cfg["initial"]["particles"]["representation"], "Gaussian spheres")
+        self.assertEqual(cfg["initial"]["geometry"], cfg["images"][0]["scene"]["geometry"])
+        self.assertTrue(cfg["initial"]["geometry"]["by_type"])
+        self.assertTrue(unavailable(cfg["initial"], ["particles", "overlay"], ["Solid", "B"], []))
+
+    # The old electric-magnitude plane is normal to Y. All plane and arrow styles need PIC3D.
+    def test_field_style_names(self):
+        names = ["electric-magnitude", "slice-y-electric-magnitude", "slice-x-electric-magnitude",
+                 "slice_x-electric-magnitude", "slices-xy-electric-magnitude", "glyphs-electric-vector"]
+        for name in names:
+            self.args.output = [["FIELD", "1", "fields=" + name]]
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "PIC3D"):
+                configuration(self.args)
+        self.args.mesh = True
+        self.args.output = [[str(i), "1", "fields=" + name] for i, name in enumerate(names)]
+        old, y, x, alias, xy, arrows = [item["scene"]["fields"] for item in configuration(self.args)["images"]]
+        self.assertEqual(old, y)
+        self.assertEqual(y["axis"], "Y")
+        self.assertEqual(x, alias)
+        self.assertEqual(x["axis"], "X")
+        self.assertEqual(xy["representation"], "X and Y slices")
+        self.assertEqual(arrows["representation"], "Vector arrows")
+
+    # Camera order is independent of row splits. A named PNG can inherit its fits or its layout.
+    def test_panel_rows(self):
+        self.args.png = True
+        (self.presets / "three.json").write_text(json.dumps(dict(particles="yellow-points",
+            camera=dict(fit=["STYLE", "BEAM", "SCENE"], layout=[1, 2]))))
+        self.args.output = [["A", "1", "preset=three"], ["B", "2", "preset=three", "layout=2", "layout=1"],
+                            ["C", "3", "fit=BEAM", "fit=SCENE"]]
+        cfg = configuration(self.args)
+        first, second, third = [image["scene"] for image in cfg["images"]]
+        self.assertEqual(cfg["initial"]["fits"], ["AUTO"])
+        self.assertEqual(first["fits"], ["AUTO", "BEAM", "SCENE"])
+        self.assertEqual(second["fits"], first["fits"])
+        self.assertEqual(first["layout"], [1, 2])
+        self.assertEqual(second["layout"], [2, 1])
+        self.assertEqual(third["layout"], [2])
+        self.assertFalse(unavailable(third, ["particles", "overlay"], [], []))
+
+    # Reject unknown fits, a missing beam, invalid counts and grids with a zero-pixel panel.
+    def test_invalid_panels(self):
+        self.args.mesh = self.args.png = True
+        for options, message in [
+            (["fit=BAD"], "CAMERA_FIT"),
+            (["fields=electric-magnitude", "fit=BEAM"], "particle"),
+            (["layout=0"], "LAYOUT"), (["layout=1.5"], "LAYOUT"),
+            (["layout=2", "layout=1"], "LAYOUT"),
+            (["fit=AUTO", "fit=BEAM", "resolution=1", "resolution=100"], "RESOLUTION"),
+            (["fit=AUTO", "fit=BEAM", "layout=1", "layout=1", "resolution=100", "resolution=1"], "RESOLUTION"),
+        ]:
+            self.args.output = [["BAD", "1", *options]]
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "BAD: .*" + message):
+                configuration(self.args)
+        for layout in ([], [True], [-1], [1.5], "1"):
+            (self.presets / "bad.json").write_text(json.dumps(dict(particles="yellow-points",
+                camera=dict(layout=layout))))
+            with self.subTest(layout=layout), self.assertRaisesRegex(ValueError, "bad.json.*LAYOUT"):
+                configuration(self.args)
+
     # Every level uses the same catalogue. Hiding an open tool keeps recording and camera state intact.
     def test_levels(self):
         cfg = configuration(self.args)
@@ -148,6 +219,83 @@ class TestPresets(unittest.TestCase):
         cfg = configuration(self.args)
         self.assertTrue(cfg["mesh"])
         self.assertNotIn("particles", cfg["images"][0]["scene"])
+
+    # The optional directory may be absent. With the defaults, old presets beside
+    # the deck remain accessible, but an explicit directory selects only that library.
+    def test_custom_directory_selection(self):
+        self.presets.rmdir()
+        self.custom.rmdir()
+        self.assertIn("default", configuration(self.args)["presets"])
+        legacy = self.deck / "presets"
+        legacy.mkdir()
+        (legacy / "earlier.json").write_text('{"particles":"yellow-points"}')
+        self.assertIn("earlier", configuration(self.args)["presets"])
+        local = self.deck / "run"
+        local.mkdir()
+        self.args.deck = local
+        (local / "custom_viz/presets").mkdir(parents=True)
+        (local / "custom_viz/presets/local.json").write_text('{"particles":"yellow-points"}')
+        (local / "presets").mkdir()
+        (local / "presets/old.json").write_text('{"particles":"yellow-points"}')
+        for path in (Path(".."), self.deck):
+            with self.subTest(path=path):
+                self.args.custom_viz_dir = path
+                presets = configuration(self.args)["presets"]
+                self.assertIn("earlier", presets)
+                self.assertIn("default", presets)
+                self.assertNotIn("old", presets)
+                self.assertNotIn("local", presets)
+        for path in ("missing", "../presets/earlier.json"):
+            self.args.custom_viz_dir = path
+            with self.assertRaisesRegex(ValueError, "CUSTOM_VIZ_DIR"):
+                configuration(self.args)
+
+    # Names are local to one category. Custom styles resolve for named PNGs, Live and
+    # the trame catalogue, and may be combined with built-in styles and presets.
+    def test_custom_layer_styles(self):
+        for layer, style in {
+            "particles": dict(representation="Gaussian spheres", colour="#1be9ca", size=2),
+            "geometry": dict(representation="Wireframe", opacity=.42, by_type=False),
+            "fields": dict(array="E_self", representation="Slice", axis="Z", palette="Inferno"),
+        }.items():
+            folder = self.custom / "styles" / layer
+            folder.mkdir(parents=True)
+            (folder / "local.json").write_text(json.dumps(style))
+        (self.presets / "local.json").write_text('{"particles":"local","geometry":"transparent-by-type"}')
+        self.args.preset = "local"
+        self.args.mesh = self.args.png = True
+        self.args.output = [["A", "1", "preset=default", "fields=local", "geometry=local"],
+                            ["B", "2", "particles=local"]]
+        cfg = configuration(self.args)
+        self.assertEqual(cfg["initial"], cfg["presets"]["local"])
+        self.assertEqual(cfg["initial"]["particles"]["colour"], "#1be9ca")
+        self.assertTrue(cfg["initial"]["geometry"]["by_type"])
+        a, b = [image["scene"] for image in cfg["images"]]
+        self.assertEqual(a["fields"]["axis"], "Z")
+        self.assertEqual(a["geometry"]["opacity"], .42)
+        self.assertEqual(a["particles"]["colour"], "#ffff00")
+        self.assertEqual(b["particles"]["size"], 2)
+        self.assertNotIn("geometry", b)
+
+    # Bad custom resources must fail with their filename, including aliases that
+    # would otherwise silently select a built-in style instead of the user's file.
+    def test_custom_style_errors(self):
+        for layer, filename, body, message in (
+            ("particles", "yellow-points", "{}", "Duplicate"),
+            ("particles", "bad-size", '{"representation":"Points","size":0}', "size"),
+            ("fields", "electric-magnitude", "{}", "Reserved"),
+            ("geometry", "OFF", "{}", "Reserved"),
+            ("geometry", "broken", "{", "Expecting"),
+            ("geometry", "opaque", '{"representation":"Surface","opacity":2}', "Opacity"),
+        ):
+            with self.subTest(style=filename):
+                path = self.custom / "styles" / layer / (filename + ".json")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+                with self.assertRaisesRegex(ValueError, message) as raised:
+                    configuration(self.args)
+                self.assertIn(str(path), str(raised.exception))
+                path.unlink()
 
     # Ambiguous or broken deck presets must produce an actionable configuration error.
     def test_invalid_presets(self):

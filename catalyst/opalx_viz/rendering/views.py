@@ -1,27 +1,31 @@
 from paraview import simple as pv
-from .cameras import DEFAULT_PARTICLE_RGB, _camera_axes, _bounds, _fit_camera
+from .cameras import DEFAULT_PARTICLE_RGB, _camera_axes, _bounds, _fit_camera, scene_bounds
 from .particles import style_particles
 from .geometry import (BACKGROUND, block_styles, geometry_elements, rgb, preset_colours,
                        set_geometry_display, set_geometry_legend)
 from opalx_viz.png.writer import ImageSequence
 
 
-def _row_cells(layout, count, cell=0):
-    """Return the layout cells from left to right, splitting into equal-width panels."""
+def _split_cells(split, count, cell=0):
+    """Split one ParaView cell into equal rows or columns in display order."""
     if count == 1:
         return [cell]
-    left = count // 2
-    first = layout.SplitHorizontal(cell, left / count)
-    return _row_cells(layout, left, first) + _row_cells(layout, count - left, first + 1)
+    half = count // 2
+    first = split(cell, half / count)
+    return _split_cells(split, half, first) + _split_cells(split, count - half, first + 1)
 
 
-def create_views(layout, fits, zooms, angles, particles, field, overlay, first_view=None):
+def create_views(layout, fits, zooms, angles, particles, field, overlay, first_view=None, rows=None):
     """Apply the bundled style to simulation outputs or their desktop Live extracts."""
     views = []
     field_displays = []
     count = len(fits)
     label_angles = any(angle != angles[0] for angle in angles[1:])
-    for index, cell in enumerate(_row_cells(layout, count)):
+    rows = rows or [count]
+    row_cells = _split_cells(layout.SplitVertical, len(rows))
+    cells = [cell for row, width in zip(row_cells, rows)
+             for cell in _split_cells(layout.SplitHorizontal, width, row)]
+    for index, cell in enumerate(cells):
         view = first_view if index == 0 and first_view is not None else pv.CreateView("RenderView")
         pv.AssignViewToLayout(view=view, layout=layout, hint=cell)
         view.Background = BACKGROUND
@@ -54,7 +58,7 @@ def create_views(layout, fits, zooms, angles, particles, field, overlay, first_v
             if zooms[index] != 1:
                 caption.Text += f"  {zooms[index]:g}x"
             label = pv.Show(caption, view)
-            label.WindowLocation = "Upper Left Corner"
+            label.WindowLocation = "Upper Center"
             label.FontSize = 14
     return views, field_displays
 
@@ -110,19 +114,24 @@ class Presentation:
         self.spec, self.inputs = spec, inputs
         self.particles = inputs.particles if "particles" in spec else None
         self.overlay = inputs.overlay if "geometry" in spec else None
-        self.slice = inputs.slice if "fields" in spec else None
-        self.mesh = inputs.mesh if self.slice is not None else None
+        self.field = inputs.field_for(spec["fields"]) if "fields" in spec else None
+        self.mesh = inputs.mesh if self.field else None
+        self.field_source = self.field.output if self.field else None
         self.geometry = args.geometry
         self.min_style_span = spec.get("min_span", min_style_span)
         self.clock = pv.Text(registrationName=f"{name} time") if spec.get("time") else None
         self.fits, self.zooms, self.angles = spec["fits"], spec["zooms"], spec["angles"]
+        self.rows = spec.get("layout", [len(self.fits)])
+        if "BEAM" in self.fits and self.particles is None:
+            raise ValueError("CAMERA_FIT=BEAM requires a visible particle layer")
         self.layout = pv.CreateLayout(name=name)
         self.views, self.field_displays = create_views(self.layout, self.fits, self.zooms,
-                                                       self.angles, self.particles, self.slice, self.overlay)
+                                                       self.angles, self.particles, self.field_source, self.overlay,
+                                                       rows=self.rows)
         self.framed = self.styled = False
         self._pending = set(range(len(self.views)))
         self._view_angles = [view.CameraViewAngle for view in self.views]
-        size = (image or {}).get("resolution") or [800 * len(self.views), 600]
+        size = (image or {}).get("resolution") or [800 * max(self.rows), 600 * len(self.rows)]
         self.layout.SetSize(*size)
         self.writer = None
         if image:
@@ -137,13 +146,13 @@ class Presentation:
             self.clock.Text = f"Time: {time:.4g} s"
         bounds = _bounds(target, time)
         if self.mesh is not None:
-            self.inputs.update_slice(time)
+            self.field.update(time, bounds)
         if not self.styled and bounds:
             if self.particles is not None:
                 self.particles.UpdatePipeline(time)
             if self.overlay is not None:
                 self.overlay.UpdatePipeline(time)
-            apply_styles(self.views, self.spec, self.particles, self.slice, self.overlay, self.geometry, self.clock)
+            apply_styles(self.views, self.spec, self.particles, self.field_source, self.overlay, self.geometry, self.clock)
             self.styled = True
         if self.spec.get("particles", {}).get("array") and self.styled:
             for view in self.views:
@@ -152,26 +161,26 @@ class Presentation:
             display.RescaleTransferFunctionToDataRange(False, False)
         # The lattice is expressed in the moving bunch frame. Keep the complete
         # scene in each PNG without resetting the user's Live camera.
-        if self.writer and self.overlay is not None:
+        if self.writer:
             self._pending.update(i for i, fit in enumerate(self.fits) if fit == "SCENE")
         if self._pending:
             self._fit_views(target, bounds, time)
 
     def _fit_views(self, target, bounds, time):
-        scene_bounds = None
-        if any(self.fits[index] == "SCENE" for index in self._pending):
-            visible = []
-            sources = [self.particles, self.slice if self.mesh is not None else None, self.overlay]
-            for source in sources:
-                if source is not None:
-                    box = bounds if source is target else _bounds(source, time)
-                    if box is not None:
-                        visible.append(box)
-            if visible:
-                scene_bounds = [(min if i % 2 == 0 else max)(box[i] for box in visible)
-                                for i in range(6)]
+        def extent(source):
+            if source is None:
+                return None
+            return bounds if source is target else _bounds(source, time)
+
+        # Query each source once even when several panels share a fit.
+        requested = {self.fits[i] for i in self._pending}
+        boxes = {"AUTO": bounds}
+        if requested & {"BEAM", "SCENE"}:
+            boxes["BEAM"] = extent(self.particles)
+        if "SCENE" in requested:
+            boxes["SCENE"] = scene_bounds(boxes["BEAM"], extent(self.field_source), extent(self.overlay))
         for index in self._pending.copy():
-            box = scene_bounds if self.fits[index] == "SCENE" else bounds
+            box = boxes[self.fits[index]]
             if box is not None:
                 # Reapply the requested zoom from its original field of view.
                 self.views[index].CameraViewAngle = self._view_angles[index]

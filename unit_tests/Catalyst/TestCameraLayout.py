@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, main
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import json
 import math
 import sys
@@ -23,7 +23,7 @@ from opalx_viz.config import configuration
 
 
 def simulation_source():
-    # The particle lies beyond the mesh so the SCENE and STYLE centers differ.
+    # The particle lies beyond the mesh so the SCENE and AUTO centers differ.
     grid = vtkImageData()
     grid.SetDimensions(5, 5, 5)
     grid.SetOrigin(1, 2, 3)
@@ -70,7 +70,7 @@ class CameraLayoutTest(TestCase):
         pv.ResetSession()
 
     # Three equal panels share the slice and particles. SCENE includes the outlying
-    # particle, STYLE fits the mesh, both use the oblique default, and 2x zoom doubles magnification. A later frame
+    # particle, AUTO fits the mesh, both use the oblique default, and 2x zoom doubles magnification. A later frame
     # preserves an edited camera. Only the scheduled cycle should write the full PNG.
     def test_layout_and_cadence(self):
         source = simulation_source()
@@ -78,7 +78,7 @@ class CameraLayoutTest(TestCase):
             images = Path(tmp) / "png_extracts"
             images.mkdir()
             args = ["--live", "OFF", "--png", "ON", "--extracts_output_dir", str(Path(tmp) / "vtk_extracts"),
-                    "--extract-every", "2", "--camera-fit", "SCENE", "STYLE", "STYLE", "--zoom", "1", "1", "2"]
+                    "--extract-every", "2", "--camera-fit", "SCENE", "AUTO", "AUTO", "--zoom", "1", "1", "2"]
             with patch.object(catalyst, "get_args", return_value=args), \
                  patch.object(pv, "PVTrivialProducer", return_value=source):
                 scene = Scene("combined", particles=True, field=True)
@@ -107,6 +107,109 @@ class CameraLayoutTest(TestCase):
             reader.Update()
             self.assertEqual(reader.GetOutput().GetDimensions(), (2400, 600, 1))
 
+    # An outlying particle distinguishes BEAM from the AUTO mesh and the SCENE union.
+    # The first row splits in half and the last camera occupies the entire second row.
+    def test_mixed_panel_rows(self):
+        source = simulation_source()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "visualization.json"
+            config.write_text(json.dumps(configuration(SimpleNamespace(
+                deck=root, pipeline="particles", preset=None, features="default",
+                interval=1, live=False, png=True, mesh=True, trame=False, geometry=False,
+                camera_fit=None, camera_angle=None, zoom=None,
+                output=[["PANELS", "1", "particles=yellow-points", "fields=electric-magnitude",
+                         "fit=AUTO", "fit=BEAM", "fit=SCENE", "layout=2", "layout=1"]]))))
+            args = ["--live", "OFF", "--png", "ON", "--extract-every", "1",
+                    "--extracts_output_dir", str(root / "vtk_extracts"), "--visual-config", str(config)]
+            with patch.object(catalyst, "get_args", return_value=args), patch.object(
+                    pv, "PVTrivialProducer", return_value=source):
+                scene = Scene()
+            self.addCleanup(scene.finalize)
+            scene.update(SimpleNamespace(time=0., cycle=1))
+            for view, center in zip(scene.views, (1.4, 3., 2.)):
+                self.assertAlmostEqual(view.CameraFocalPoint[0], center, places=5)
+            left, right, lower = scene.views
+            top_left, top_right, bottom = [view.GetClientSideObject().GetPosition() for view in scene.views]
+            self.assertEqual(top_left[1], top_right[1])
+            self.assertLess(top_left[0], top_right[0])
+            self.assertEqual(top_left[0], bottom[0])
+            self.assertLess(top_left[1], bottom[1])
+            self.assertAlmostEqual(left.ViewSize[0], right.ViewSize[0], delta=1)
+            self.assertAlmostEqual(lower.ViewSize[0], 2 * left.ViewSize[0], delta=2)
+            self.assertAlmostEqual(lower.ViewSize[1], left.ViewSize[1], delta=1)
+            reader = vtkPNGReader()
+            reader.SetFileName(str(root / "png_extracts/PANELS/PANELS_000001.png"))
+            reader.Update()
+            self.assertEqual(reader.GetOutput().GetDimensions(), (1600, 1200, 1))
+
+    # Applying a trame preset to the same field and particles must select the same center
+    # as the PNG camera, including SCENE without a lattice. Only the browser controls are mocked.
+    def test_browser_mixed_camera(self):
+        from opalx_viz.trame.settings import BrowserSettings
+        source = simulation_source()
+        with TemporaryDirectory() as tmp:
+            args = ["--live", "OFF", "--png", "OFF", "--extracts_output_dir", tmp, "--extract-every", "1"]
+            with patch.object(catalyst, "get_args", return_value=args), patch.object(
+                    pv, "PVTrivialProducer", return_value=source):
+                scene = Scene("combined", particles=True, field=True)
+            self.addCleanup(scene.finalize)
+            scene.update(SimpleNamespace(time=0., cycle=1))
+            app = Mock(view=scene.view, sources=dict(particles=scene.particles, volume=scene.inputs.mesh),
+                       fields=SimpleNamespace(display=scene.primary.field_displays[0]))
+            settings = BrowserSettings(app)
+            for fit, center in (("AUTO", 1.4), ("BEAM", 3.), ("SCENE", 2.)):
+                with self.subTest(fit=fit):
+                    settings.cameras(dict(fields={}, particles={}, fits=[fit], angles=[[37, 12]], zooms=[1.]))
+                    self.assertAlmostEqual(scene.view.CameraFocalPoint[0], center, places=5)
+
+    # Render all four field styles together. The planes must keep independent normals,
+    # the joined slices must carry E_self and glyph lengths must follow the current peak.
+    def test_field_outputs(self):
+        source = simulation_source()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "visualization.json"
+            names = dict(X="slice-x-electric-magnitude", Y="slice-y-electric-magnitude",
+                         XY="slices-xy-electric-magnitude", ARROWS="glyphs-electric-vector")
+            config.write_text(json.dumps(configuration(SimpleNamespace(
+                deck=root, pipeline="particles", preset=None, features="default",
+                interval=1, live=False, png=True, mesh=True, trame=False, geometry=False,
+                camera_fit=None, camera_angle=None, zoom=None,
+                output=[[key, "1", "fields=" + name, "resolution=320", "resolution=240"]
+                        for key, name in names.items()]))))
+            args = ["--live", "OFF", "--png", "ON", "--extract-every", "1",
+                    "--extracts_output_dir", str(root / "vtk_extracts"), "--visual-config", str(config)]
+            with patch.object(catalyst, "get_args", return_value=args), patch.object(
+                    pv, "PVTrivialProducer", return_value=source):
+                scene = Scene()
+            self.addCleanup(scene.finalize)
+            scene.update(SimpleNamespace(time=0., cycle=1))
+            x, y, xy, arrows = [panel.field_source for panel in scene.presentations]
+            self.assertEqual(list(x.SliceType.Normal), [1., 0., 0.])
+            self.assertEqual(list(y.SliceType.Normal), [0., 1., 0.])
+            self.assertEqual(xy.GetDataInformation().GetNumberOfPoints(), 50)
+            self.assertEqual(xy.PointData["E_self"].GetNumberOfComponents(), 3)
+            self.assertEqual(arrows.OrientationArray.GetArrayName(), "E_self")
+            self.assertEqual(arrows.ScaleArray.GetArrayName(), "E_self")
+            peak = scene.inputs.points.PointData["E_self"].GetRange(-1)[1]
+            self.assertAlmostEqual(arrows.ScaleFactor * peak, .08)
+            self.assertGreater(arrows.GetDataInformation().GetNumberOfPoints(), 0)
+            self.assertEqual({p.parent.name for p in root.rglob("*.png")}, set(names))
+            producer = source.GetClientSideObject()
+            grid = producer.GetOutputDataObject(0).GetBlock(0)
+            grid.SetOrigin(5., 6., 7.)
+            values = grid.GetCellData().GetArray("E_self")
+            for i in range(values.GetNumberOfTuples()):
+                values.SetTuple3(i, 0., 0., 0.)
+            values.Modified()
+            grid.Modified()
+            producer.Modified()
+            scene.update(SimpleNamespace(time=1., cycle=2))
+            self.assertAlmostEqual(x.SliceType.Origin[0], 5.4, places=5)
+            self.assertAlmostEqual(y.SliceType.Origin[1], 6.4, places=5)
+            self.assertEqual(arrows.ScaleFactor, 0.)
+
     # Resume after step 2. The two independent views share input data, preserve their
     # own camera settings and both write real PNG files on the common multiple.
     def test_named_sequences(self):
@@ -128,7 +231,7 @@ class CameraLayoutTest(TestCase):
             self.addCleanup(scene.finalize)
             a, b = scene.presentations
             self.assertIs(a.inputs, b.inputs)
-            self.assertIsNone(a.slice)
+            self.assertIsNone(a.field_source)
             self.assertIsNone(b.particles)
             self.assertNotEqual(a.angles, b.angles)
             for cycle in range(3, 7):
@@ -217,14 +320,14 @@ class CameraLayoutTest(TestCase):
             session = Path(tmp)
             (session / "port").write_text("29801")
             args = ["--live", "ON", "--png", "OFF", "--extracts_output_dir", tmp, "--extract-every", "1",
-                    "--desktop-session", tmp, "--camera-fit", "STYLE", "SCENE"]
+                    "--desktop-session", tmp, "--camera-fit", "AUTO", "SCENE"]
             with patch.object(catalyst, "get_args", return_value=args), \
                  patch.object(pv, "PVTrivialProducer", return_value=source):
                 scene = Scene("combined", particles=True, field=True)
             self.addCleanup(scene.finalize)
             self.assertEqual(scene.options.CatalystLiveURL, "localhost:29801")
             description = json.loads((session / "scene.json").read_text())
-            self.assertEqual(description["fits"], ["STYLE", "SCENE"])
+            self.assertEqual(description["fits"], ["AUTO", "SCENE"])
             for role, expected in [("particles", scene.particles), ("field", scene.slice)]:
                 self.assertEqual(pv.FindSource(description["sources"][role]), expected)
             camera_file = session / "cameras.json"
@@ -306,12 +409,12 @@ class CameraLayoutTest(TestCase):
             desktop.display.Session.GetSessionProxyManager().RemoveObserver(desktop.observer)
 
     # A lattice moving relative to the bunch must stay inside successive SCENE
-    # PNGs, with constant magnification and no changes to the STYLE camera.
+    # PNGs, with constant magnification and no changes to the AUTO camera.
     def test_png_scene_follows_lattice_bounds(self):
         from opalx_viz.rendering.views import Presentation
         bunch = pv.Sphere(Center=[0., 0., 0.])
         lattice = pv.Sphere(Center=[2., 0., 0.])
-        spec = dict(fits=["SCENE", "STYLE"], zooms=[.8, 1.], angles=[[37, 12]]*2,
+        spec = dict(fits=["SCENE", "AUTO"], zooms=[.8, 1.], angles=[[37, 12]]*2,
                     geometry={}, particles={})
         with TemporaryDirectory() as tmp:
             panel = Presentation("Beamline", spec, SimpleNamespace(particles=bunch, overlay=lattice),
@@ -384,7 +487,7 @@ class CameraLayoutTest(TestCase):
         for angles, axes in [(["-90,0"], [side, side]), (["180,-90", "-90,0"], [transverse, side])]:
             with self.subTest(angles=angles), TemporaryDirectory() as tmp:
                 args = ["--live", "OFF", "--png", "OFF", "--extracts_output_dir", tmp,
-                        "--extract-every", "1", "--camera-fit", "STYLE", "SCENE"]
+                        "--extract-every", "1", "--camera-fit", "AUTO", "SCENE"]
                 args.extend("--camera-angle=" + angle for angle in angles)
                 with patch.object(catalyst, "get_args", return_value=args), \
                      patch.object(pv, "PVTrivialProducer", return_value=source):

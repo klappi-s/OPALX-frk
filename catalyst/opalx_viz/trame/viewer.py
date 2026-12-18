@@ -357,7 +357,7 @@ class BeamViewer:
             if any(not self.view.SMProxy.CanDisplayData(source.SMProxy, source.Port)
                    for source in (particles, field, overlay) if source is not None):
                 return
-            create_views(self.layout, ["STYLE"], [1.], self.scene["angles"][:1],
+            create_views(self.layout, ["AUTO"], [1.], self.scene["angles"][:1],
                          particles, field, overlay, self.view)
             self.styled = True
             self.solid_colour(self.state.particle_rgb, render=False)
@@ -449,7 +449,7 @@ class BeamViewer:
                            self.state.slice_axis, self.state.slice_fraction, self.state.field_palette,
                            self.field_ranges.get(self.range_key()), self.state.volume_opacity)
         if self.fields.display is not None:
-            if self.state.field_mode == "Slice":
+            if self.state.field_mode in ("Slice", "X and Y slices"):
                 self.fields.display.Opacity = self.field_opacity
             self.fields.display.SetScalarBarVisibility(self.view, self.show_legend)
 

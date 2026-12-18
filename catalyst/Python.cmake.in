@@ -1,0 +1,26 @@
+# Use the same interpreter, wheels and configured directories for both trees.
+if(NOT DEFINED step)
+    set(step install)
+    set(resources "@scene_destination@")
+    set(lib "@CMAKE_INSTALL_LIBDIR@")
+    foreach(dir IN ITEMS resources lib)
+        cmake_path(ABSOLUTE_PATH ${dir} BASE_DIRECTORY "${CMAKE_INSTALL_PREFIX}" NORMALIZE)
+        set(${dir} "$ENV{DESTDIR}${${dir}}")
+    endforeach()
+else()
+    set(resources "@scene_build_dir@")
+    set(lib "@build_lib_dir@")
+endif()
+set(options)
+set(install_trame "@OPALX_INSTALL_TRAME@")
+if(install_trame)
+    list(APPEND options --trame)
+    if(NOT "@OPALX_PVPYTHON_EXECUTABLE@" MATCHES "NOTFOUND$")
+        list(APPEND options "--pvpython=@OPALX_PVPYTHON_EXECUTABLE@")
+    endif()
+endif()
+execute_process(COMMAND "@Python3_EXECUTABLE@" -I -B "@CMAKE_CURRENT_SOURCE_DIR@/python_setup.py"
+    "${step}" "--python=@OPALX_VIZ_PYTHON@" "--wheelhouse=@OPALX_VIZ_WHEELHOUSE@"
+    "--lib=${lib}/opalx" "--resources=${resources}"
+    "--cache=@CMAKE_CURRENT_BINARY_DIR@/python-cache" ${options}
+    COMMAND_ERROR_IS_FATAL ANY)

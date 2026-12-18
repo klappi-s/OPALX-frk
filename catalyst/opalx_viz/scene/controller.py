@@ -34,7 +34,7 @@ class SceneController:
         parser.add_argument("--browser-bunches", nargs="+", type=int, default=[])
         parser.add_argument("--browser-charge", action="append", type=float, default=[])
         parser.add_argument("--browser-self-field", action="store_true")
-        parser.add_argument("--camera-fit", nargs="+", choices=("STYLE", "SCENE"), default=["STYLE"])
+        parser.add_argument("--camera-fit", nargs="+", choices=("AUTO", "BEAM", "SCENE", "STYLE"), default=["AUTO"])
         parser.add_argument("--camera-angle", action="append", type=_camera_angle, metavar="AZ,EL")
         parser.add_argument("--zoom", type=float, nargs="+", default=[1.0])
         parser.add_argument("--steer", choices=("ON", "OFF"), default="OFF")
@@ -42,7 +42,7 @@ class SceneController:
         parser.add_argument("--live-every", type=int, default=1)
         parser.add_argument("--visual-config", type=Path)
         args, _ = parser.parse_known_args(catalyst.get_args())
-        self.fits = args.camera_fit
+        self.fits = ["AUTO" if fit == "STYLE" else fit for fit in args.camera_fit]
         count = len(self.fits)
         self.zooms = args.zoom * count if len(args.zoom) == 1 else args.zoom
         if len(self.zooms) != count or not all(math.isfinite(z) and z > 0 for z in self.zooms):
@@ -104,7 +104,6 @@ class SceneController:
         self.inputs = Sources(args, any("particles" in spec for spec in specs) or bool(args.browser_bunches),
                               any("fields" in spec for spec in specs))
         self.particles = self.inputs.particles
-        self.slice = self.inputs.slice
         self.overlay = self.inputs.overlay
         self.live = LiveSources(args, self.inputs)
         self.presentations = []
@@ -121,10 +120,12 @@ class SceneController:
             self.presentations.append(self.primary)
         main = self.primary or self.presentations[0]
         self.views, self.view = main.views, main.views[0]
+        # Keep the original slice handle for custom pipelines using the Scene helper.
+        self.slice = main.field_source if main.field and main.field.mode == "Slice" else None
         if self.desktop_session:
-            roles = dict(particles=main.particles, field=main.slice, overlay=main.overlay)
+            roles = dict(particles=main.particles, field=main.field_source, overlay=main.overlay)
             manifest = self.live.description(roles)
-            manifest.update(fits=main.fits, zooms=main.zooms, angles=main.angles,
+            manifest.update(fits=main.fits, layout=main.rows, zooms=main.zooms, angles=main.angles,
                             charges=dict(zip(args.browser_bunches, args.browser_charge)),
                             geometry=str(args.geometry) if args.geometry else None,
                             live_style=live_style or {}, configuration=config or {})

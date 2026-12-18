@@ -260,6 +260,12 @@ set(IPPL_USE_STANDARD_FOLDERS ${OPALX_USE_STANDARD_FOLDERS})
 # -----------------------------------------------------------------------------
 
 option(OPALX_ENABLE_CATALYST "Enable ParaView Catalyst in-situ visualization via IPPL" OFF)
+option(OPALX_INSTALL_TRAME "Install Trame packages for ParaView's pvpython" OFF)
+set(OPALX_VIZ_PYTHON "" CACHE FILEPATH "Existing geometry Python with NumPy, PyVista and VTK (empty for automatic setup)")
+set(OPALX_VIZ_WHEELHOUSE "" CACHE PATH "Offline directory of wheels for managed visualization packages")
+if(OPALX_INSTALL_TRAME AND NOT OPALX_ENABLE_CATALYST)
+    message(FATAL_ERROR "OPALX_INSTALL_TRAME=ON requires OPALX_ENABLE_CATALYST=ON")
+endif()
 
 if(OPALX_ENABLE_CATALYST)
     set(IPPL_ENABLE_CATALYST ON CACHE BOOL "" FORCE)

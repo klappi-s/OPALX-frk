@@ -176,14 +176,14 @@ TEST_F(CatalystDeckTest, ForwardsOrderedCameraSettings) {
     std::vector<std::string> args;
     OpalCatalyst::settings().appendCameraArguments(args);
     EXPECT_TRUE(args.empty());
-    run(R"(CATALYST, CAMERA_FIT={"scene","STYLE"}, ZOOM=2;)");
+    run(R"(CATALYST, CAMERA_FIT={"scene","AUTO"}, ZOOM=2;)");
     OpalCatalyst::settings().appendCameraArguments(args);
-    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "STYLE", "--zoom", "2"}));
+    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "AUTO", "--zoom", "2"}));
     run(R"(CATALYST, ZOOM={0.25,1.5};)");
     args.clear();
     OpalCatalyst::settings().appendCameraArguments(args);
-    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "STYLE", "--zoom", "0.25", "1.5"}));
-    run(R"(CATALYST, CAMERA_FIT="STYLE", ZOOM=1;)");
+    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "AUTO", "--zoom", "0.25", "1.5"}));
+    run(R"(CATALYST, CAMERA_FIT="AUTO", ZOOM=1;)");
     args.clear();
     OpalCatalyst::settings().appendCameraArguments(args);
     EXPECT_TRUE(args.empty());
@@ -191,15 +191,15 @@ TEST_F(CatalystDeckTest, ForwardsOrderedCameraSettings) {
 
 // Signed angles retain their order across commands. A shared pair is forwarded only once.
 TEST_F(CatalystDeckTest, ForwardsCameraAngles) {
-    run(R"(CATALYST, CAMERA_ANGLE={37,12,180,-90}; CATALYST, CAMERA_FIT={"SCENE","STYLE"};)");
+    run(R"(CATALYST, CAMERA_ANGLE={37,12,180,-90}; CATALYST, CAMERA_FIT={"SCENE","AUTO"};)");
     std::vector<std::string> args;
     OpalCatalyst::settings().appendCameraArguments(args);
-    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "STYLE",
+    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "AUTO",
                                               "--camera-angle=37,12", "--camera-angle=180,-90"}));
     run("CATALYST, CAMERA_ANGLE={-20,90};");
     args.clear();
     OpalCatalyst::settings().appendCameraArguments(args);
-    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "STYLE", "--camera-angle=-20,90"}));
+    EXPECT_EQ(args, (std::vector<std::string>{"--camera-fit", "SCENE", "AUTO", "--camera-angle=-20,90"}));
 }
 
 // The deck rejects incomplete pairs and out-of-range elevations. The final fit count must match.
@@ -220,7 +220,7 @@ TEST_F(CatalystDeckTest, RejectsInvalidCameras) {
     run("CATALYST, ZOOM={1,2};");
     std::vector<std::string> args;
     EXPECT_THROW(OpalCatalyst::settings().appendCameraArguments(args), OpalException);
-    run(R"(CATALYST, CAMERA_FIT={"STYLE","SCENE"};)");
+    run(R"(CATALYST, CAMERA_FIT={"AUTO","SCENE"};)");
     EXPECT_NO_THROW(OpalCatalyst::settings().appendCameraArguments(args));
 }
 
@@ -237,10 +237,56 @@ TEST_F(CatalystDeckTest, ReplacesAndClearsSteeringSelectors) {
     EXPECT_TRUE(OpalCatalyst::settings().steer.empty());
 }
 
+// Named panels and row counts preserve deck order. Legacy STYLE selects the same fit as AUTO.
+TEST_F(CatalystDeckTest, ForwardsPanelRows) {
+    run(R"(A: CATALYST_PNG, CAMERA_FIT={"style","beam","SCENE"}, LAYOUT={2,1};)"
+        R"(CATALYST, PNG={A}, CAMERA_FIT="BEAM";)");
+    const auto& config = OpalCatalyst::settings();
+    EXPECT_EQ(config.cameraFits, (std::vector<std::string>{"BEAM"}));
+    ASSERT_EQ(config.pngOutputs.size(), 1u);
+    EXPECT_EQ(config.pngOutputs[0].options, (std::vector<std::string>{
+        "fit=AUTO", "fit=BEAM", "fit=SCENE", "layout=2", "layout=1"}));
+}
+
+// Invalid local fits and fractional or nonpositive row counts must fail before rendering.
+TEST_F(CatalystDeckTest, RejectsInvalidPanels) {
+    run(R"(A: CATALYST_PNG, CAMERA_FIT="OTHER";)");
+    EXPECT_THROW(run("CATALYST, PNG={A};"), OpalException);
+    run("B: CATALYST_PNG, LAYOUT={1,0}; C: CATALYST_PNG, LAYOUT={-1}; D: CATALYST_PNG, LAYOUT={1.5};");
+    for (const auto& name : {"B", "C", "D"}) {
+        EXPECT_THROW(run(std::string("CATALYST, PNG={") + name + "};"), OpalException);
+    }
+}
+
+// The default directory is optional. Explicit paths preserve case and spaces across
+// commands and can be replaced with an absolute path.
+TEST_F(CatalystDeckTest, CustomVisualizationDirectory) {
+    EXPECT_TRUE(OpalCatalyst::settings().customVizDir.empty());
+    run(R"(CATALYST, CUSTOM_VIZ_DIR="../Shared Views"; CATALYST, PNG=TRUE;)");
+    EXPECT_EQ(OpalCatalyst::settings().customVizDir, "../Shared Views");
+    run(R"(CATALYST, CUSTOM_VIZ_DIR="/tmp/OPALX-views";)");
+    EXPECT_EQ(OpalCatalyst::settings().customVizDir, "/tmp/OPALX-views");
+}
+
+// All three style names select layers on one PNG. Older decks must resolve to
+// the same options, including explicit OFF, without changing the preset schema.
+TEST_F(CatalystDeckTest, ResolvesLayerStyles) {
+    run(R"(A: CATALYST_PNG, PARTICLE_STYLE="gaussian-by-e-magnitude",)"
+        R"(FIELD_STYLE="glyphs-electric-vector", GEOMETRY_STYLE="OFF";)"
+        R"(B: CATALYST_PNG, PARTICLES="gaussian-by-e-magnitude",)"
+        R"(FIELDS="glyphs-electric-vector", GEOMETRY_STYLE="OFF";)"
+        R"(CATALYST, PNG={A,B};)");
+    const auto& outputs = OpalCatalyst::settings().pngOutputs;
+    ASSERT_EQ(outputs.size(), 2u);
+    EXPECT_EQ(outputs[0].options, (std::vector<std::string>{
+        "particles=gaussian-by-e-magnitude", "fields=glyphs-electric-vector", "geometry=OFF"}));
+    EXPECT_EQ(outputs[1].options, outputs[0].options);
+}
+
 // Named PNG sequences share the global step but can override the interval independently.
 TEST_F(CatalystDeckTest, NamedImages) {
     run(R"(A: CATALYST_PNG, VISUAL_PRESET="default";)"
-        R"(B: CATALYST_PNG, PARTICLES="yellow-points", EXTRACT_EVERY=3;)"
+        R"(B: CATALYST_PNG, PARTICLE_STYLE="yellow-points", EXTRACT_EVERY=3;)"
         R"(CATALYST, PNG={A,B}, LIVE_MODE="TRAME", EXTRACT_EVERY=2;)"
         R"(CATALYST, TRAME_FEATURES="simple";)");
     const auto& config = OpalCatalyst::settings();

@@ -24,6 +24,9 @@ OpalCatalyst::OpalCatalyst() : Action(SIZE, "CATALYST", "Configure the OPALX Cat
     itsAttr[WAIT_FOR_CLIENT] = Attributes::makeReal("WAIT_FOR_CLIENT", "Maximum seconds to wait for the first hosted client.");
     itsAttr[PNG] = OpalCatalystPng::selection();
     itsAttr[VISUAL_PRESET] = Attributes::makeString("VISUAL_PRESET", "Initial visual preset for Live and default PNG.");
+    itsAttr[CUSTOM_VIZ_DIR] = Attributes::makeString(
+        "CUSTOM_VIZ_DIR", "Style and preset directory relative to the main input file, or an absolute path. "
+                          "Defaults to the optional custom_viz folder.");
     itsAttr[TRAME_FEATURES] = Attributes::makeString("TRAME_FEATURES", "simple, default, advanced, or a feature list file.");
     itsAttr[GEOMETRY_HINTS] = Attributes::makeString("GEOMETRY_HINTS", "Optional placement groups for generated geometry.");
     itsAttr[LIVE_EVERY] = Attributes::makeReal("LIVE_EVERY", "Live interval in steps.");
@@ -31,7 +34,7 @@ OpalCatalyst::OpalCatalyst() : Action(SIZE, "CATALYST", "Configure the OPALX Cat
     itsAttr[EXTRACT_EVERY] = Attributes::makeReal("EXTRACT_EVERY", "PNG interval in global steps.");
     itsAttr[GEOMETRY] = Attributes::makeTokenList("GEOMETRY", "Omit for automatic selection, or specify TRUE, FALSE or a quoted VTM path.");
     itsAttr[CAMERA_FIT] = Attributes::makeUpperCaseStringArray(
-            "CAMERA_FIT", "Initial camera fit for each view, STYLE or SCENE, left to right.");
+            "CAMERA_FIT", "Initial camera fit for each view, AUTO, BEAM or SCENE in panel order.");
     itsAttr[CAMERA_ANGLE] = Attributes::makeRealArray(
             "CAMERA_ANGLE", "Azimuth and elevation in degrees, one pair for all views or one per fit. "
                             "Azimuth turns from -Z toward -X; positive elevation is toward +Y.");
@@ -73,7 +76,7 @@ void OpalCatalyst::Settings::appendCameraArguments(std::vector<std::string>& arg
         throw OpalException("CATALYST", "CAMERA_ANGLE expects one azimuth/elevation pair or one per CAMERA_FIT.");
     }
     // Retain the original argument list for existing custom scripts using the defaults.
-    if (cameraFits.size() != 1 || cameraFits.front() != "STYLE") {
+    if (cameraFits.size() != 1 || cameraFits.front() != "AUTO") {
         arguments.push_back("--camera-fit");
         arguments.insert(arguments.end(), cameraFits.begin(), cameraFits.end());
     }
@@ -171,6 +174,11 @@ void OpalCatalyst::execute() {
         next.pngOutputs = OpalCatalystPng::selected(itsAttr[PNG]);
     }
     if (itsAttr[VISUAL_PRESET]) next.visualPreset = Attributes::getString(itsAttr[VISUAL_PRESET]);
+    if (itsAttr[CUSTOM_VIZ_DIR]) {
+        next.customVizDir = Attributes::getString(itsAttr[CUSTOM_VIZ_DIR]);
+        if (next.customVizDir.empty())
+            throw OpalException("CATALYST", "CUSTOM_VIZ_DIR requires a directory path.");
+    }
     if (itsAttr[TRAME_FEATURES]) next.trameFeatures = Attributes::getString(itsAttr[TRAME_FEATURES]);
     if (itsAttr[GEOMETRY_HINTS]) next.geometryHints = Attributes::getString(itsAttr[GEOMETRY_HINTS]);
     if (itsAttr[LIVE_EVERY] && itsAttr[LIVE_INTERVAL_PS])
@@ -197,13 +205,7 @@ void OpalCatalyst::execute() {
         next.extractEvery = static_cast<int>(interval);
     }
     if (itsAttr[CAMERA_FIT]) {
-        next.cameraFits = Attributes::getStringArray(itsAttr[CAMERA_FIT]);
-        if (next.cameraFits.empty()) throw OpalException("CATALYST", "CAMERA_FIT needs at least one view.");
-        for (const auto& fit : next.cameraFits) {
-            if (fit != "STYLE" && fit != "SCENE") {
-                throw OpalException("CATALYST", "Unknown CAMERA_FIT '" + fit + "'. Choose STYLE or SCENE.");
-            }
-        }
+        next.cameraFits = OpalCatalystPng::cameraFits(itsAttr[CAMERA_FIT]);
     }
     if (itsAttr[CAMERA_ANGLE]) {
         next.cameraAngles = Attributes::getRealArray(itsAttr[CAMERA_ANGLE]);

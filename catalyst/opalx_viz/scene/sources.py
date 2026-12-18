@@ -2,6 +2,7 @@
 from pathlib import Path
 from paraview import simple as pv
 from .snapshots import snapshot
+from opalx_viz.rendering.fields import field_filters, position_field
 
 
 class Sources:
@@ -10,7 +11,7 @@ class Sources:
         self.particles = None
         self.mesh = None
         self.overlay = None
-        self.slice = None
+        self.fields = {}
         self.snapshot = snapshot(source)
         def block(producer, selector, name):
             extract = pv.ExtractBlock(registrationName=name, Input=producer)
@@ -26,9 +27,6 @@ class Sources:
             points = pv.CellDatatoPointData(Input=mesh)
         if field:
             self.mesh = mesh
-            self.slice = pv.Slice(registrationName="Electric field slice", Input=points)
-            self.slice.SliceType.Normal = [0, 1, 0]
-            self.field_colored = False
         if args.geometry:
             lab = pv.XMLMultiBlockDataReader(registrationName="Laboratory lattice", FileName=[str(args.geometry)])
             helper = Path(__file__).resolve().parent / "bunch_transform_filter.py"
@@ -50,14 +48,34 @@ class Sources:
         self.points = points
         self.block = block
         self.overlay_for = overlay
-        self.last_slice = None
 
-    def update_slice(self, time):
-        if self.mesh is None or self.last_slice == time:
+    def field_for(self, style):
+        # The mesh and cell-to-point conversion are shared. Different planes and arrows
+        # need independent filters so one scheduled image cannot move another image's slice.
+        mode, axis = style.get("representation", "Slice"), style.get("axis", "Y")
+        key = (mode, axis)
+        if key not in self.fields:
+            self.fields[key] = FieldOutput(self.points, mode, axis)
+        return self.fields[key]
+
+
+class FieldOutput:
+    def __init__(self, points, mode, axis):
+        self.points, self.mode, self.axis = points, mode, axis
+        self.filters = field_filters(points, "E_self", mode)
+        self.output = self.filters[-1]
+        label = {"X and Y slices": "Electric field X and Y slices", "Vector arrows": "Electric field arrows"}
+        single = "Electric field slice" if axis == "Y" else f"Electric field {axis} slice"
+        pv.RenameSource(label.get(mode, single), self.output)
+        self.last_time = None
+
+    def update(self, time, bounds):
+        if self.last_time == time or bounds is None:
             return
-        from opalx_viz.rendering.cameras import _bounds, _center
-        bounds = _bounds(self.mesh, time)
-        if bounds:
-            self.slice.SliceType.Origin = _center(bounds)
-            self.slice.UpdatePipeline(time)
-            self.last_slice = time
+        array = None
+        if self.mode == "Vector arrows":
+            self.points.UpdatePipeline(time)
+            array = self.points.PointData["E_self"]
+        position_field(self.filters, self.mode, bounds, self.axis, .5, array)
+        self.output.UpdatePipeline(time)
+        self.last_time = time

@@ -26,6 +26,22 @@ def paraview_executable(name="paraview"):
     return binary
 
 
+def paraview_environment(executable):
+    """Keep the simulation's MPI and Python settings out of ParaView children."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("PMI_", "PMIX_", "OMPI_", "MPI_LOCAL"))
+           and k not in ("LD_PRELOAD", "PYTHONHOME", "PYTHONPATH")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Kitware binary distributions ship their own MPI and Catalyst. A system
+    # MPI directory on LD_LIBRARY_PATH can otherwise override just one of them.
+    binary = Path(executable).resolve()
+    lib = binary.parent.parent / "lib"
+    if (env.get("LD_LIBRARY_PATH") and binary.with_name(binary.name + "-real").is_file()
+            and (lib / "libcatalyst.so").is_file()):
+        env["LD_LIBRARY_PATH"] = str(lib) + os.pathsep + env["LD_LIBRARY_PATH"]
+    return env
+
+
 def listener_bound(port):
     # Probing with connect() would consume the connection intended for Catalyst.
     with socket.socket() as probe:

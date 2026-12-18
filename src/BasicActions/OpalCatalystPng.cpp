@@ -15,6 +15,14 @@
 #include <set>
 
 namespace {
+    // Older decks use the layer names. Map them before lookup so aliases share
+    // one value and the command help lists only the three *_STYLE keywords.
+    std::string pngAttributeName(const std::string& name) {
+        if (name == "PARTICLES") return "PARTICLE_STYLE";
+        if (name == "FIELDS") return "FIELD_STYLE";
+        return name;
+    }
+
     // Preserve normal logical expressions, including references and deferred evaluation.
     class NamedOutputs final : public Expressions::SValue<bool> {
     public:
@@ -39,6 +47,14 @@ namespace {
             attr.set(new NamedOutputs(std::move(names)));
         }
     };
+}
+
+Attribute* OpalCatalystPng::findAttribute(const std::string& name) {
+    return Definition::findAttribute(pngAttributeName(name));
+}
+
+const Attribute* OpalCatalystPng::findAttribute(const std::string& name) const {
+    return Definition::findAttribute(pngAttributeName(name));
 }
 
 Attribute OpalCatalystPng::selection() { return Attribute(new PngSelection(), nullptr); }
@@ -66,15 +82,27 @@ std::vector<OpalCatalystPng::Output> OpalCatalystPng::selected(const Attribute& 
 OpalCatalystPng::OpalCatalystPng()
     : Definition(SIZE, "CATALYST_PNG", "Define a named Catalyst PNG image sequence.") {
     itsAttr[VISUAL_PRESET] = Attributes::makeString("VISUAL_PRESET", "Shared visual preset.");
-    itsAttr[PARTICLES] = Attributes::makeString("PARTICLES", "Particle style or OFF.");
-    itsAttr[FIELDS] = Attributes::makeString("FIELDS", "Field style or OFF.");
+    itsAttr[PARTICLE_STYLE] = Attributes::makeString("PARTICLE_STYLE", "Particle style or OFF.");
+    itsAttr[FIELD_STYLE] = Attributes::makeString("FIELD_STYLE", "Field style or OFF.");
     itsAttr[GEOMETRY_STYLE] = Attributes::makeString("GEOMETRY_STYLE", "Geometry style or OFF.");
-    itsAttr[CAMERA_FIT] = Attributes::makeUpperCaseStringArray("CAMERA_FIT", "STYLE or SCENE per panel.");
+    itsAttr[CAMERA_FIT] = Attributes::makeUpperCaseStringArray("CAMERA_FIT", "AUTO, BEAM or SCENE per panel.");
     itsAttr[CAMERA_ANGLE] = Attributes::makeRealArray("CAMERA_ANGLE", "Azimuth and elevation pairs in degrees.");
     itsAttr[ZOOM] = Attributes::makeRealArray("ZOOM", "Positive camera magnification.");
+    itsAttr[LAYOUT] = Attributes::makeRealArray("LAYOUT", "Number of panels in each row, top to bottom.");
     itsAttr[RESOLUTION] = Attributes::makeRealArray("RESOLUTION", "Total image width and height in pixels.");
     itsAttr[EXTRACT_EVERY] = Attributes::makeReal("EXTRACT_EVERY", "Step interval for this sequence.");
     registerOwnership(AttributeHandler::STATEMENT);
+}
+
+std::vector<std::string> OpalCatalystPng::cameraFits(const Attribute& attr) {
+    auto fits = Attributes::getStringArray(attr);
+    if (fits.empty()) throw OpalException("CATALYST", "CAMERA_FIT needs at least one view.");
+    for (auto& fit : fits) {
+        if (fit == "STYLE") fit = "AUTO";  // Older input decks.
+        if (fit != "AUTO" && fit != "BEAM" && fit != "SCENE")
+            throw OpalException("CATALYST", "Unknown CAMERA_FIT '" + fit + "'. Choose AUTO, BEAM or SCENE.");
+    }
+    return fits;
 }
 
 OpalCatalystPng::Output OpalCatalystPng::resolve(const std::string& name) const {
@@ -83,12 +111,24 @@ OpalCatalystPng::Output OpalCatalystPng::resolve(const std::string& name) const 
         if (itsAttr[index]) output.options.push_back(key + "=" + Attributes::getString(itsAttr[index]));
     };
     stringOption(VISUAL_PRESET, "preset");
-    stringOption(PARTICLES, "particles");
-    stringOption(FIELDS, "fields");
+    stringOption(PARTICLE_STYLE, "particles");
+    stringOption(FIELD_STYLE, "fields");
     stringOption(GEOMETRY_STYLE, "geometry");
-    if (itsAttr[CAMERA_FIT])
-        for (auto& fit : Attributes::getStringArray(itsAttr[CAMERA_FIT]))
+    if (itsAttr[CAMERA_FIT]) {
+        for (const auto& fit : cameraFits(itsAttr[CAMERA_FIT]))
             output.options.push_back("fit=" + fit);
+    }
+    if (itsAttr[LAYOUT]) {
+        const auto rows = Attributes::getRealArray(itsAttr[LAYOUT]);
+        if (rows.empty())
+            throw OpalException("CATALYST_PNG", name + " requires at least one row in LAYOUT.");
+        // The final panel count can come from a visual preset. Check the sum after resolving it.
+        for (double count : rows) {
+            if (!std::isfinite(count) || count < 1 || std::floor(count) != count)
+                throw OpalException("CATALYST_PNG", name + " requires positive integer counts in LAYOUT.");
+            output.options.push_back(std::format("layout={}", count));
+        }
+    }
     auto numbers = [&](int index, std::string key) {
         if (itsAttr[index])
             for (double value : Attributes::getRealArray(itsAttr[index]))

@@ -31,6 +31,7 @@ public:
         bool png = false;
         std::vector<OpalCatalystPng::Output> pngOutputs;
         std::string visualPreset;
+        std::filesystem::path customVizDir;  // Empty selects the optional custom_viz directory.
         std::string trameFeatures = "default";
         std::string geometryHints;
         bool pngDue(unsigned long long step) const;
@@ -38,7 +39,7 @@ public:
         int extractEvery = 1;
         int liveEvery = 1;
         double liveIntervalPs = 0.;
-        std::vector<std::string> cameraFits{"STYLE"};
+        std::vector<std::string> cameraFits{"AUTO"};
         std::vector<double> cameraAngles;  // Azimuth/elevation pairs. Empty uses the pipeline default.
         std::vector<double> zoom{1.0};
         void appendCameraArguments(std::vector<std::string>& arguments) const;
@@ -53,7 +54,7 @@ public:
     static const Settings& settings();
 
 private:
-    enum { PIPELINE, PNG, EXTRACT_EVERY, GEOMETRY, CAMERA_FIT, CAMERA_ANGLE, ZOOM, STEER, LIVE_MODE, PAUSE_AT, SERVICE_PORT, WAIT_FOR_CLIENT, DIAGNOSTICS, DIAGNOSTICS_EVERY, VISUAL_PRESET, TRAME_FEATURES, GEOMETRY_HINTS, LIVE_EVERY, LIVE_INTERVAL_PS, SIZE };
+    enum { PIPELINE, PNG, EXTRACT_EVERY, GEOMETRY, CAMERA_FIT, CAMERA_ANGLE, ZOOM, STEER, LIVE_MODE, PAUSE_AT, SERVICE_PORT, WAIT_FOR_CLIENT, DIAGNOSTICS, DIAGNOSTICS_EVERY, VISUAL_PRESET, CUSTOM_VIZ_DIR, TRAME_FEATURES, GEOMETRY_HINTS, LIVE_EVERY, LIVE_INTERVAL_PS, SIZE };
     OpalCatalyst(const std::string& name, OpalCatalyst* parent);
     static OpalCatalyst& exemplar();
     Settings settings_m;

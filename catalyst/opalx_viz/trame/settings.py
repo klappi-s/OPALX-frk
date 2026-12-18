@@ -105,8 +105,9 @@ class BrowserSettings:
             if "fields" in spec:
                 visible.append("field")
                 field = spec["fields"]
-                s.field_mode, s.field_array, s.field_component = "Slice", field["array"], "Magnitude"
-                s.slice_axis, s.slice_fraction = "Y", .5
+                s.field_mode = field.get("representation", "Slice")
+                s.field_array, s.field_component = field["array"], "Magnitude"
+                s.slice_axis, s.slice_fraction = field.get("axis", "Y"), .5
                 s.field_palette = field["palette"]
                 app.field_opacity = field["opacity"]
                 app.sync_range()
@@ -120,17 +121,23 @@ class BrowserSettings:
             self.applying = False
 
     def cameras(self, spec):
-        from opalx_viz.rendering.cameras import _camera_axes, _fit_camera, valid_bounds
+        from opalx_viz.rendering.cameras import _camera_axes, _fit_camera, scene_bounds, valid_bounds
         app = self.app
         fits = spec["fits"]
-        mode = "Both" if len(fits) == 2 else ("Beamline" if fits[0] == "SCENE" else "Bunch")
-        app.camera(mode)
+        overview = fits[0] == "SCENE" and "geometry" in spec
+        app.camera("Both" if len(fits) == 2 else ("Beamline" if overview else "Bunch"))
+
+        def extent(source):
+            return source.GetDataInformation().GetBounds() if source is not None else None
+
+        particles = extent(app.sources.get("particles")) if "particles" in spec else None
+        geometry = extent(app.sources.get("overlay")) if "geometry" in spec else None
+        mesh = extent(app.sources.get("volume")) if "fields" in spec else None
+        field = extent(app.fields.display.Input) if "fields" in spec and app.fields.display else mesh
+        boxes = {"AUTO": mesh or particles or geometry, "BEAM": particles,
+                 "SCENE": scene_bounds(particles, field, geometry)}
         for view, fit, angles, zoom in zip((app.view, app.overview), fits, spec["angles"], spec["zooms"]):
-            role = "overlay" if fit == "SCENE" or "particles" not in spec else "particles"
-            source = app.sources.get(role) or app.sources.get("volume")
-            if source is None:
-                continue
-            bounds = source.GetDataInformation().GetBounds()
+            bounds = boxes[fit]
             if not valid_bounds(bounds):
                 # START can precede the first birth. Use the normal first-data fit later.
                 app.framed = False

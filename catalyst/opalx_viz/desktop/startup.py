@@ -70,13 +70,14 @@ class LiveDesktop:
             self.views, self.field_displays = create_views(
                 self.layout, self.scene["fits"], self.scene["zooms"], self.scene["angles"],
                 self.sources.get("particles"), self.sources.get("field"), self.sources.get("overlay"),
-                self.first_view)
+                self.first_view, rows=self.scene.get("layout"))
             config = self.scene.get("configuration") or {}
             apply_styles(self.views, config.get("initial", {}), self.sources.get("particles"),
                          self.sources.get("field"), self.sources.get("overlay"), self.scene.get("geometry"))
             pv.SetActiveView(self.views[0])
         if self.field_displays and "E_self" in self.sources["field"].PointData:
-            self.field_displays[0].RescaleTransferFunctionToDataRange(False, False)
+            for display in self.field_displays:
+                display.RescaleTransferFunctionToDataRange(False, False)
         if not self.framed:
             path = self.directory / "cameras.json"
             if path.exists():

@@ -26,6 +26,14 @@ def _bounds(source, time):
     return bounds if valid_bounds(bounds) else None
 
 
+def scene_bounds(*bounds):
+    """Combine the extents of visible layers, ignoring empty data during emission."""
+    boxes = [box for box in bounds if valid_bounds(box)]
+    if boxes:
+        return [(min if i % 2 == 0 else max)(box[i] for box in boxes) for i in range(6)]
+    return None
+
+
 def _center(bounds):
     return [(bounds[i] + bounds[i + 1]) * 0.5 for i in (0, 2, 4)]
 
@@ -33,9 +41,9 @@ def _center(bounds):
 def _fit_camera(view, fit, bounds, zoom, min_style_span=0.):
     center = _center(bounds)
     span = max(bounds[i + 1] - bounds[i] for i in (0, 2, 4))
-    if fit == "STYLE":
+    if fit != "SCENE":
         span = max(span, min_style_span)
-    if fit == "STYLE" and span > 0:
+    if fit != "SCENE" and span > 0:
         eye = [p - f for p, f in zip(view.CameraPosition, view.CameraFocalPoint)]
         distance = math.hypot(*eye)
         view.CameraFocalPoint = center
