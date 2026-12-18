@@ -196,6 +196,8 @@ def publish(resources, records):
 
 def main():
     if sys.argv[1:] == ["geometry-versions"]:
+        from opalx_viz.geometry import prefer_vtk_libraries
+        prefer_vtk_libraries()
         print(json.dumps(geometry_versions()))
         return
     parser = argparse.ArgumentParser()

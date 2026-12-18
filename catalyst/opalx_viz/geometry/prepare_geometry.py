@@ -24,6 +24,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.from_json:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from opalx_viz.geometry import prefer_vtk_libraries
+        prefer_vtk_libraries()
         from opalx_viz.geometry.converter import main
         command = [str(args.from_json), "--illustrated", "--out", str(args.model)]
         if args.style:

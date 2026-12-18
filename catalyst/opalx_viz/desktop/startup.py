@@ -3,12 +3,14 @@ import os
 from pathlib import Path
 import sys
 
-from paraview import servermanager as sm
-from paraview import simple as pv
-
 # ParaView executes --script in the shell namespace, without setting __file__.
 if __name__ == "__main__":
     sys.path.insert(0, os.environ["OPALX_LIVE_PROFILES"])
+from opalx_viz.trame.dependencies import load_numpy
+
+load_numpy()
+from paraview import servermanager as sm
+from paraview import simple as pv
 from opalx_viz.live.session import pause_at, read_json
 from opalx_viz.rendering.views import apply_styles, create_views
 from opalx_viz.desktop.steering import enable_steering, on_live_listener

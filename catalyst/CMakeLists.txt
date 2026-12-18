@@ -41,7 +41,7 @@ foreach(component IN LISTS components)
     add_custom_command(OUTPUT "${record}"
         COMMAND "${CMAKE_COMMAND}" "-Dstep=${component}" -P "${setup}"
         DEPENDS "${setup}" python_setup.py "requirements/${component}.txt"
-                opalx_viz/trame/dependencies.py opalx_viz/live/launcher.py
+                opalx_viz/geometry/__init__.py opalx_viz/trame/dependencies.py opalx_viz/live/launcher.py
         COMMENT "Preparing OPALX ${component} dependencies" VERBATIM)
     add_custom_target(opalx_viz_${component} DEPENDS "${record}")
     list(APPEND records "${record}")

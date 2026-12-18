@@ -4,6 +4,9 @@ import json
 import math
 from pathlib import Path
 
+from opalx_viz.trame.dependencies import load_numpy
+
+load_numpy()
 from paraview import catalyst
 from opalx_viz.live.session import pause_at, write_json
 from opalx_viz.live.sources import LiveSources

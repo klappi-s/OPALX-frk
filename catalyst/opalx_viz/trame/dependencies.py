@@ -1,4 +1,5 @@
 """Check the actual ParaView interpreter before starting a browser session."""
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -24,18 +25,37 @@ def bundle(resources):
     return str((resources / record["path"]).resolve())
 
 
+def load_numpy(roots=None):
+    """Prefer ParaView's NumPy. A minimal ParaView can use the matching OPALX bundle."""
+    if find_spec("numpy") is None:
+        if roots is None:
+            roots = [bundle(Path(__file__).resolve().parents[2])]
+        # Only expose the fallback during this import. The Catalyst process must
+        # keep its own VTK and must not inherit the browser's other packages.
+        original = sys.path[:]
+        try:
+            sys.path.extend(map(str, roots))
+            import numpy
+        finally:
+            sys.path[:] = original
+    else:
+        import numpy
+    return numpy
+
+
 def check(packages=None):
-    # Load ParaView's VTK first, even for a user-supplied package directory.
+    roots = [Path(p).resolve() for p in packages.split(os.pathsep) if p] if packages else []
+    for root in roots:
+        if not root.is_dir() or any((root / name).exists() for name in ("vtk.py", "vtkmodules", "paraview")):
+            raise RuntimeError(f"Expected a Trame package directory without VTK or ParaView at {root}")
+    # Some VTK modules import NumPy during initialization. Keep the site probe
+    # independent of the bundle by passing an empty list when packages is unset.
+    numpy = load_numpy(roots)
     import paraview
     from vtkmodules import vtkCommonCore
     if Path(vtkCommonCore.__file__).resolve().parent.parent != Path(paraview.__file__).resolve().parent.parent:
         raise RuntimeError(f"VTK at {vtkCommonCore.__file__} does not belong to ParaView at {paraview.__file__}")
-    if packages:
-        roots = [Path(p).resolve() for p in packages.split(os.pathsep) if p]
-        for root in roots:
-            if not root.is_dir() or any((root / name).exists() for name in ("vtk.py", "vtkmodules", "paraview")):
-                raise RuntimeError(f"Expected a Trame package directory without VTK or ParaView at {root}")
-        sys.path[:0] = list(map(str, roots))
+    sys.path[:0] = list(map(str, roots))
 
     from importlib.metadata import version
     for name, major in (("trame", "3"), ("trame-vtk", "2"), ("trame-vuetify", "3")):
@@ -49,7 +69,8 @@ def check(packages=None):
         for module in (trame, trame_vtk, trame_vuetify):
             if not any(Path(module.__file__).resolve().is_relative_to(root) for root in roots):
                 raise RuntimeError(f"Missing {module.__name__} in {packages}")
-    return {"trame": trame.__file__, "vtk": vtkCommonCore.__file__, "paraview": paraview.__file__}
+    return {"trame": trame.__file__, "numpy": numpy.__file__,
+            "vtk": vtkCommonCore.__file__, "paraview": paraview.__file__}
 
 
 if __name__ == "__main__":

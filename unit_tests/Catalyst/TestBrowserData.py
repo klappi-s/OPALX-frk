@@ -1,6 +1,7 @@
 """Exercise full and rolling diagnostic histories, MPI domain outlines, persistent loss markers, ID-based trails, beamline passage and styling, fields, cameras, the laboratory top view, recording limits, offline gallery assets and capture in local ParaView."""
 from pathlib import Path
 import base64
+import os
 import socket
 import subprocess
 import sys
@@ -8,7 +9,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-import numpy as np
+catalyst = Path(os.environ.get("OPALX_CATALYST_RESOURCES", Path(__file__).resolve().parents[2] / "catalyst"))
+sys.path.insert(0, str(catalyst))
+from opalx_viz.trame.dependencies import load_numpy
+
+np = load_numpy()
 from paraview import simple as pv
 from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 from vtkmodules.vtkIOImage import vtkPNGReader
@@ -19,8 +24,6 @@ from vtkmodules.vtkRenderingCore import vtkColorTransferFunction
 from vtkmodules.vtkCommonCore import vtkPoints, vtkStringArray
 from vtkmodules.vtkCommonDataModel import vtkCompositeDataSet, vtkMultiBlockDataSet, vtkPolyData
 
-catalyst = Path(__file__).resolve().parents[2] / "catalyst"
-sys.path.insert(0, str(catalyst))
 from opalx_viz.live.host_service import finish_trame, ports
 from opalx_viz.trame.capture import ViewCapture
 from opalx_viz.trame.domain import DomainOutlines

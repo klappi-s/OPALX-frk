@@ -61,7 +61,8 @@ if(OPALX_ENABLE_CATALYST)
     add_test(NAME TestCatalystBrowserData COMMAND "${test_pvpython}"
              --force-offscreen-rendering "${CMAKE_CURRENT_SOURCE_DIR}/Catalyst/TestBrowserData.py")
     set_tests_properties(TestCatalystCameraLayout TestCatalystBrowserData PROPERTIES LABELS "unit;catalyst"
-                         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" TIMEOUT 120)
+                         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;OPALX_CATALYST_RESOURCES=${OPALX_CATALYST_RESOURCES}"
+                         TIMEOUT 120)
     get_filename_component(pv_bin "${test_pvpython}" DIRECTORY)
     if(EXISTS "${test_pvpython}-real" AND EXISTS "${pv_bin}/../lib/libcatalyst.so")
       set_tests_properties(TestCatalystCameraLayout TestCatalystBrowserData PROPERTIES

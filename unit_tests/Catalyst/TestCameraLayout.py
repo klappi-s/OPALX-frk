@@ -6,8 +6,12 @@ from unittest import TestCase, main
 from unittest.mock import Mock, patch
 import json
 import math
+import os
 import sys
 
+resources = os.environ.get("OPALX_CATALYST_RESOURCES", str(Path(__file__).resolve().parents[2] / "catalyst"))
+sys.path.insert(0, resources)
+from opalx_viz.scene.controller import SceneController as Scene
 from paraview import catalyst, simple as pv
 from vtkmodules.vtkCommonCore import vtkDoubleArray, vtkPoints
 from vtkmodules.vtkCommonDataModel import (
@@ -16,8 +20,6 @@ from vtkmodules.vtkCommonDataModel import (
 from vtkmodules.vtkIOImage import vtkPNGReader
 from vtkmodules.vtkIOXML import vtkXMLMultiBlockDataWriter
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "catalyst"))
-from opalx_viz.scene.controller import SceneController as Scene
 from opalx_viz.desktop.startup import LiveDesktop
 from opalx_viz.config import configuration
 

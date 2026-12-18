@@ -485,4 +485,6 @@ class TestBeamlineIllustration(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    from opalx_viz.geometry import prefer_vtk_libraries
+    prefer_vtk_libraries()
     unittest.main()
