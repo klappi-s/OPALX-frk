@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <map>
 #include <sstream>
 #include <string>
 
@@ -78,8 +79,11 @@ namespace opalx::run {
          */
         void addMembers(
                 const Line& line, bool reflected, std::vector<ElementDescription>& out,
-                std::vector<std::string>& path) {
+                std::vector<std::string>& path, const ElementDescription::Path& parent = {}) {
+            std::map<std::string, int> occurrences;
             for (const Line::Member& member : line.getMembers()) {
+                auto occurrence = parent;
+                occurrence.emplace_back(member.name, ++occurrences[member.name]);
                 const bool memberReflected = reflected != member.reflected;
                 if (const auto* nested = findAs<Line>(member.name)) {
                     if (std::find(path.begin(), path.end(), member.name) != path.end()) {
@@ -88,12 +92,13 @@ namespace opalx::run {
                                 "LINE \"" + member.name + "\" contains itself.");
                     }
                     path.push_back(member.name);
-                    addMembers(*nested, memberReflected, out, path);
+                    addMembers(*nested, memberReflected, out, path, occurrence);
                     path.pop_back();
                     continue;
                 }
                 ElementDescription description;
                 description.occurrence = out.size();
+                description.path       = std::move(occurrence);
                 description.reflected  = memberReflected;
                 if (const auto* input = findAs<Element>(member.name)) {
                     description.object      = describeObject(*input);
@@ -269,6 +274,7 @@ namespace opalx::run {
         context.inputBasename = opal->getInputBasename();
         context.inputFileName = opal->getInputFn();
         context.p0            = opal->getP0();
+        run.catalyst          = opal->catalystSettings();
 
         run.options = currentOptions();
 

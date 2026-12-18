@@ -120,6 +120,21 @@ namespace {
     };
 }  // namespace
 
+// The second, reflected SUB and the two direct repetitions of Q2 have distinct steering paths.
+TEST_F(RunDescriptionTest, SteeringPathsCountSiblingsWithinEachLine) {
+    run(common);
+    const auto* line = dynamic_cast<const BeamSequence*>(OpalData::getInstance()->find("L1"));
+    ASSERT_NE(line, nullptr);
+    const auto description = opalx::run::describeLine(*line);
+    using Path             = opalx::run::ElementDescription::Path;
+    ASSERT_EQ(description.elements.size(), 13u);
+    EXPECT_EQ(description.elements[4].path, (Path{{"SUB", 1}, {"Q3", 1}}));
+    EXPECT_EQ(description.elements[8].path, (Path{{"SUB", 2}, {"Q3", 1}}));
+    EXPECT_EQ(description.elements[10].path, (Path{{"Q2", 1}}));
+    EXPECT_EQ(description.elements[11].path, (Path{{"Q2", 2}}));
+}
+
+// The flattened line must keep the parser's original order and reflection flags.
 TEST_F(RunDescriptionTest, LineOrderFollowsTheTracker) {
     run(common + trackAndRun);
     const std::string text = dump(1);

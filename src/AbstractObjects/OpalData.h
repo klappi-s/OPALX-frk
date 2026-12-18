@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 #include "AbstractObjects/ObjectFunction.h"
+#include "Algorithms/CatalystSettings.h"
 #include "OPALTypes.h"
 
 class AttributeBase;
@@ -38,6 +39,7 @@ class ValueDefinition;
 class OpalData {
 public:
     static OpalData* getInstance();
+    opalx::CatalystSettings& catalystSettings() { return catalystSettings_m; }
 
     static void deleteInstance();
 
@@ -154,6 +156,7 @@ public:
     std::vector<std::string> getArguments();
 
 private:
+    opalx::CatalystSettings catalystSettings_m;
     static bool isInstantiated;
     static OpalData* instance;  // \todo should be a smart pointer and we then should get ridd of
                                 // deleteInstance

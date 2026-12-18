@@ -11,6 +11,8 @@
 #include <variant>
 #include <vector>
 
+#include <utility>
+#include "Algorithms/CatalystSettings.h"
 #include "Algorithms/PartData.h"
 
 namespace opalx::run {
@@ -91,10 +93,12 @@ namespace opalx::run {
      * @brief One element occurrence in the tracked line, in tracking order.
      */
     struct ElementDescription {
+        using Path = std::vector<std::pair<std::string, int>>;
         ObjectDescription object;        ///< Attributes of the input element this occurrence uses.
         std::string elementType;         ///< Runtime element type, e.g. "MULTIPOLE".
         std::size_t occurrence = 0;      ///< Position in the tracked line, starting at 0.
         bool reflected         = false;  ///< Member written as -NAME.
+        Path path;  ///< One-based sibling occurrences from the outer LINE to this element.
     };
 
     struct LineDescription {
@@ -206,6 +210,7 @@ namespace opalx::run {
         std::optional<ObjectDescription> binning;
         /// The DUMPEMFIELDS commands executed before the RUN, in input order.
         std::vector<EMFieldDumpDescription> emFieldDumps;
+        CatalystSettings catalyst;
     };
 
 }  // namespace opalx::run
