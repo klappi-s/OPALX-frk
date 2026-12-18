@@ -19,6 +19,7 @@
 
 #include "BeamlineGeometry/Geometry.h"
 #include "Fields/Fieldmap.h"
+#include "Fields/G4BL3DGrid.h"
 #include "PartBunch/PartBunch.h"
 #include "Utilities/GeneralOpalException.h"
 
@@ -245,3 +246,8 @@ void FieldmapElement::setIsZReversed(bool zReverse) { isZReversed_m = zReverse; 
 bool FieldmapElement::getIsZReversed() const { return isZReversed_m; }
 
 bool FieldmapElement::hasTransverseExtent() const { return hasTransverseExtent_m; }
+
+bool FieldmapElement::hasElectricField() const {
+    const auto* grid = dynamic_cast<const G4BL3DGrid*>(fieldmap_m);
+    return grid && grid->hasEField();
+}

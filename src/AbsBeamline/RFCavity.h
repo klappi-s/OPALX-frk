@@ -128,6 +128,10 @@ public:
     std::optional<ApertureShape> getFieldMapRange() const override;
 
     void setAmplitudeModel(std::shared_ptr<AbstractTimeDependence> time_dep);
+    bool hasTimeDependence() const {
+        return amplitudeTD_m || phaseTD_m || frequencyTD_m || !amplitudeName_m.empty()
+               || !phaseName_m.empty() || !frequencyName_m.empty();
+    }
     void setAmplitudeModelName(std::string name);
 
     void setPhaseModel(std::shared_ptr<AbstractTimeDependence> time_dep);

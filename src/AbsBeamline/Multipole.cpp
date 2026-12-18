@@ -322,3 +322,13 @@ double Multipole::getSkewComponent(int n) const {
         return 0.0;
     }
 }
+
+std::pair<double, double> Multipole::getComponentStrength(unsigned order, bool skew) const {
+    const auto& errors = skew ? SkewComponentErrors : NormalComponentErrors;
+    if (order >= errors.extent(0)) return {0.0, 0.0};
+    const double total = skew ? getSkewComponent(order) : getNormalComponent(order);
+    double error;
+    Kokkos::deep_copy(error, Kokkos::subview(errors, order));
+    const double fact = factorial(order);
+    return {(total - error) * fact, error * fact};
+}

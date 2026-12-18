@@ -149,6 +149,12 @@ public:
     /// @brief True if the loaded map declares a transverse extent.
     bool hasTransverseExtent() const;
 
+    /// True when the loaded static map carries a nonzero electric field.
+    bool hasElectricField() const;
+
+    double getBScale() const { return bscale_m; }
+    double getEScale() const { return escale_m; }
+
 protected:
     /**
      * @brief For a subclass whose map file has no header that names its format.

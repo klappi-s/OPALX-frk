@@ -65,6 +65,7 @@ public:
     /* ============================== Functions ================================= */
     /// @brief Set the strength scaling factor ks
     void setKS(double ks);
+    double getKS() const { return scale_m; }
 
     /// @brief Set the strength scaling error dks
     void setDKS(double ks);

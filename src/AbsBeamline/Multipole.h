@@ -1,6 +1,7 @@
 #ifndef OPALX_Multipole_HH
 #define OPALX_Multipole_HH
 
+#include <utility>
 #include "AbsBeamline/ElementBase.h"
 
 class Fieldmap;
@@ -44,6 +45,9 @@ public:
     // @returns n-th normal component of the multipole expansion
     double getNormalComponent(int n) const;
     double getSkewComponent(int n) const;
+    /// Physical nominal strength and additive error supplied to the component setter,
+    /// before division by order factorial. An absent component has zero strength/error.
+    std::pair<double, double> getComponentStrength(unsigned order, bool skew) const;
 
     // @brief Sets the n-th normal component
     void setNormalComponent(int n, double);

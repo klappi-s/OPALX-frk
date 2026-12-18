@@ -1,6 +1,7 @@
 #ifndef OPALX_SBend_HH
 #define OPALX_SBend_HH
 
+#include <span>
 #include "AbsBeamline/BendFieldModel.h"
 #include "AbsBeamline/ElementBase.h"
 
@@ -75,6 +76,12 @@ public:
     /// @brief Get the design energy.
     /// @return The design energy in eV.
     double getDesignEnergy() const override;
+
+    /// Host coefficients before charge and design-energy scaling, in field order.
+    std::span<const double> getFieldComponents(bool skew) const {
+        const auto& coefficients = skew ? skewComponentsHost_m : normalComponentsHost_m;
+        return {coefficients.data(), coefficients.extent(0)};
+    }
 
     /// @brief Store the normal/skew multipole coefficients into the device views
     ///        read by apply()/computeFieldHost().
